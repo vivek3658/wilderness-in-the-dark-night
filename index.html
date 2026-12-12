@@ -19,7 +19,7 @@
 <div class="app-shell" id="appShell">
   <div class="dynamic-island"></div>
 
-  <!-- SCREEN 1: REFERENCE-INSPIRED START & LOGIN PAGE -->
+  <!-- SCREEN 1: SIMPLE LOGIN + AVATAR UPLOAD -->
   <section class="screen start-bg active" id="authScreen">
     <div class="start-topbar">
       <div class="pill-tag">3D NIGHT GPS</div>
@@ -48,42 +48,79 @@
     </div>
 
     <div class="auth-glass">
-      <input class="inp" id="authName" placeholder="Player Name (e.g. Aarav)" maxlength="16" />
-      <input class="inp" id="authEmail" type="email" placeholder="Email" />
-      <input class="inp" id="authPass" type="password" placeholder="Password" />
-      <div id="authStatus" style="font-size:0.72rem; color:#ff3b5c; min-height:14px;"></div>
+      <input class="inp" id="authName" placeholder="Player Name" maxlength="16" autocomplete="name" />
+      <input class="inp" id="authEmail" type="email" placeholder="Email" autocomplete="email" />
+      <input class="inp" id="authPass" type="password" placeholder="Password (min 4 chars)" autocomplete="current-password" />
+      <div id="authStatus" style="font-size:0.74rem; color:#ff3b5c; min-height:16px;"></div>
 
       <button class="cta-volt" id="loginBtn">
         <span data-t="btnLogin">ENTER THE NIGHT</span>
         <span class="arrows">&gt;&gt;&gt;</span>
       </button>
-      <button class="btn-ghost" id="practiceBtn" data-t="btnPractice">QUICK PLAY (SOLO / TEST)</button>
       <p class="privacy-foot" data-t="privacyNote">Your photo appears in the Lobby &amp; Certificate—never on the live map.</p>
     </div>
   </section>
 
-  <!-- SCREEN 2: CREATE / JOIN LOBBY -->
+  <!-- SCREEN 2: CREATE OR JOIN CHOICE -->
+  <section class="screen start-bg" id="choiceScreen">
+    <div class="start-topbar">
+      <div class="pill-tag" id="choiceUserTag">PLAYER</div>
+      <button class="icon-pill" id="signOutBtn" data-t="btnSignOut">Sign Out</button>
+    </div>
+
+    <div class="hero-stack">
+      <h1 class="hero-headline" data-t="chooseTitle">CHOOSE MODE</h1>
+      <p class="hero-sub" data-t="chooseSub">Host a new night match or enter a friend’s invite code.</p>
+    </div>
+
+    <div style="display:flex; flex-direction:column; gap:12px; margin-bottom:18px;">
+      <button class="choice-card primary" id="goCreateBtn">
+        <h3 data-t="btnCreateLobby">CREATE LOBBY</h3>
+        <p data-t="createSub">Generate invite code, set duration &amp; start the match</p>
+      </button>
+
+      <button class="choice-card" id="goJoinBtn">
+        <h3 data-t="btnJoinLobby">JOIN LOBBY</h3>
+        <p data-t="joinSub">Enter an invite code to join friends</p>
+      </button>
+    </div>
+  </section>
+
+  <!-- SCREEN 3: JOIN BY INVITE CODE -->
+  <section class="screen start-bg" id="joinScreen">
+    <div class="start-topbar">
+      <button class="icon-pill" id="joinBackBtn" data-t="btnBack">Back</button>
+      <div class="pill-tag">JOIN ROOM</div>
+    </div>
+
+    <div class="auth-glass" style="margin-top:auto; margin-bottom:auto;">
+      <div class="field-label" data-t="joinEnterCode">Enter Invite Code</div>
+      <input class="invite-code-box" id="joinCodeInput" placeholder="NIGHT-404" maxlength="12" />
+      <div id="joinStatus" style="font-size:0.74rem; color:#ff3b5c; min-height:14px;"></div>
+      <button class="cta-volt" id="joinConfirmBtn">
+        <span data-t="btnJoinRoom">JOIN ROOM</span>
+        <span class="arrows">&gt;&gt;&gt;</span>
+      </button>
+    </div>
+  </section>
+
+  <!-- SCREEN 4: ACTIVE LOBBY -->
   <section class="screen" id="lobbyScreen">
     <div class="lobby-wrap">
       <div class="start-topbar" style="padding:0 2px;">
-        <div class="pill-tag" id="lobbyGameName">WILDERNESS IN THE DARK NIGHT</div>
-        <div class="lang-row">
-          <button class="lang-btn active" data-lang="en">EN</button>
-          <button class="lang-btn" data-lang="hi">हिं</button>
-          <button class="lang-btn" data-lang="gu">ગુજ</button>
-        </div>
+        <div class="pill-tag" id="lobbyRoleBadge">HOST</div>
+        <button class="icon-pill danger" id="leaveLobbyBtn" data-t="btnLeaveLobby">Leave Lobby</button>
       </div>
 
       <div class="card">
         <div class="field-label" data-t="lobInvite">Invite Code (Share With Friends)</div>
         <div class="invite-row">
-          <input class="invite-code-box" id="roomCodeInput" value="NIGHT-404" maxlength="12" />
-          <button class="chip" id="newCodeBtn">New</button>
+          <div class="invite-code-box" id="lobbyCodeDisplay">NIGHT-404</div>
           <button class="chip on" id="copyInviteBtn" data-t="btnCopy">Copy Link</button>
         </div>
       </div>
 
-      <div class="card">
+      <div class="card" id="hostSettingsCard">
         <div class="field-label" data-t="lblTerrain">Arena &amp; Match Time (Max 60m)</div>
         <div class="chip-grid" id="terrainChips">
           <button class="chip on" data-terrain="ground">Open Ground</button>
@@ -95,25 +132,28 @@
           <button class="chip on" data-m="60">60m Max</button>
         </div>
         <div class="chip-grid" id="capChips">
-          <button class="chip on" data-cap="20">3–20 Players</button>
+          <button class="chip on" data-cap="20">2–20 Players</button>
           <button class="chip" data-cap="50">Up to 50</button>
           <button class="chip" data-cap="100">Up to 100</button>
         </div>
       </div>
 
       <div class="card" style="flex:1; min-height:110px;">
-        <div class="field-label" data-t="lblRoster">Players Joined</div>
+        <div class="field-label"><span data-t="lblRoster">Players Joined</span> (<span id="rosterCount">0</span>)</div>
         <div class="roster-grid" id="rosterGrid"></div>
       </div>
 
+      <div id="lobbyError" style="font-size:0.74rem; color:#ff3b5c; text-align:center; min-height:14px;"></div>
+
       <button class="cta-volt" id="startMatchBtn">
-        <span data-t="btnStartMatch">START MATCH</span>
+        <span data-t="btnStartMatch">START MATCH (30s PREP)</span>
         <span class="arrows">&gt;&gt;&gt;</span>
       </button>
+      <div class="waiting-box" id="waitingHostBox" style="display:none;" data-t="waitingHost">WAITING FOR HOST TO START...</div>
     </div>
   </section>
 
-  <!-- SCREEN 3: 3D MAP + DOCKED ROUNDED BOTTOM SHEET (ALWAYS VISIBLE!) -->
+  <!-- SCREEN 5: 3D GPS MAP + DOCKED BOTTOM SHEET -->
   <section class="screen" id="gameScreen">
     <div class="game-layout">
       <div class="map-viewport">
@@ -126,18 +166,10 @@
           <div class="glass-pill" id="timerPill">60:00</div>
           <div class="glass-pill danger" id="bpmPill">68 BPM</div>
           <div class="top-tools">
+            <button class="icon-pill on" id="followGpsBtn" title="Auto-Follow GPS">🎯</button>
             <button class="icon-pill on" id="toggle3dBtn">3D</button>
-            <button class="icon-pill" id="toggleDemoBtn">Test ▾</button>
+            <button class="icon-pill danger" id="leaveGameBtn" data-t="btnLeaveGame">Leave</button>
           </div>
-        </div>
-
-        <div class="practice-drawer" id="practiceDrawer">
-          <button class="prac-btn" id="pCoinBtn">+Drop Coin</button>
-          <button class="prac-btn" id="pNearBtn">Pull Rival 8m</button>
-          <button class="prac-btn" id="pGateBtn">30s Gate</button>
-          <button class="prac-btn" id="pFinalBtn">Final 20% Gate</button>
-          <button class="prac-btn" id="pShadeBtn">Switch Shade</button>
-          <button class="prac-btn" id="pEndBtn">Finish &amp; Cert</button>
         </div>
 
         <div class="gate-pill" id="gateBanner">
@@ -146,14 +178,13 @@
         </div>
       </div>
 
-      <!-- Docked Bottom Sheet (Reference Style) -->
       <div class="bottom-sheet">
         <div class="sheet-handle"></div>
 
         <div class="sheet-stats">
           <div>
             <div class="big-dist" id="nearestDist">-- <small>m</small></div>
-            <div class="sub-dist" id="nearestLabel">Nearest Target · <span id="roleVal" style="color:#c6ff33; font-weight:800;">RUNNER</span></div>
+            <div class="sub-dist" id="nearestLabel">Acquiring GPS... · <span id="roleVal" style="color:#c6ff33; font-weight:800;">RUNNER</span></div>
           </div>
           <div class="score-pills">
             <div class="s-pill">
@@ -168,17 +199,36 @@
         </div>
 
         <div class="toast-line">
-          <span id="toastText">Tap map to walk in Practice Mode. Deposit Coins at Vaults!</span>
+          <span id="toastText">Walk toward Coins, then deposit at Vault A or B.</span>
           <span id="coinClock" style="color:#c6ff33; font-family:monospace; font-weight:800;">2:00</span>
         </div>
 
         <div class="tile-grid" id="actionDock"></div>
       </div>
 
-      <!-- Certificate Modal -->
+      <!-- 30s Synchronized Start Countdown Modal -->
+      <div class="modal-overlay" id="countdownModal" style="justify-content:center; align-items:center; text-align:center;">
+        <div class="pill-tag" data-t="scatterTitle">MATCH STARTING IN</div>
+        <div class="countdown-num" id="prepTimerNum">30</div>
+        <div class="role-reveal-pill" id="prepRolePill">RUNNER</div>
+        <p class="hero-sub" id="prepRoleSub" data-t="scatterSub">Runners scatter now! Remember your secret role.</p>
+      </div>
+
+      <!-- Leave Confirmation Modal -->
+      <div class="modal-overlay" id="leaveModal" style="justify-content:center; align-items:center; text-align:center;">
+        <h2 style="font-size:1.3rem;">Leave Match?</h2>
+        <p class="hero-sub">Leaving now removes you from the live room and discards pocket coins.</p>
+        <button class="cta-volt" id="confirmLeaveBtn" style="background:var(--crimson); color:#fff; box-shadow:none;">
+          <span>CONFIRM LEAVE</span>
+          <span class="arrows">&gt;&gt;&gt;</span>
+        </button>
+        <button class="btn-ghost" id="cancelLeaveBtn">Stay in Match</button>
+      </div>
+
+      <!-- End Match Certificate Modal -->
       <div class="modal-overlay" id="certModal">
         <div class="start-topbar" style="padding:0;">
-          <div class="pill-tag" data-t="certTitle">VICTORY CERTIFICATE</div>
+          <div class="pill-tag" data-t="certTitle">MATCH RECORD</div>
           <span id="certOutcomeBadge" class="glass-pill volt">ESCAPED</span>
         </div>
         <canvas id="certCanvas" width="720" height="900" class="cert-preview"></canvas>
@@ -188,7 +238,7 @@
         </button>
         <button class="btn-ghost" id="shareCertBtn" data-t="shareCert">SHARE CERTIFICATE</button>
         <button class="btn-ghost" id="enterOwBtn" style="border-color:var(--volt); color:var(--volt);" data-t="enterOw">ENTER OVERWATCH COMMANDER</button>
-        <button class="btn-ghost" id="backLobbyBtn" data-t="backLobby">RETURN TO LOBBY</button>
+        <button class="btn-ghost" id="backLobbyBtn" data-t="backLobby">RETURN TO MENU</button>
       </div>
     </div>
   </section>

@@ -1,32 +1,84 @@
--- Paste this once into Supabase Dashboard -> SQL Editor -> Run
+-- Paste once into Supabase Dashboard -> SQL Editor -> Run
+-- Uses pgcrypto for bcrypt passwords with ZERO email rate limits!
 
--- 1. Player Profiles (stores name & uploaded avatar URL)
-create table if not exists public.profiles (
-  id uuid primary key references auth.users(id) on delete cascade,
+create extension if not exists pgcrypto;
+
+-- 1. Players table (private - password hashes never exposed to browser)
+create table if not exists public.players (
+  id uuid primary key default gen_random_uuid(),
   name text not null,
-  email text not null,
-  avatar_url text,
-  matches_played int default 0,
-  escapes int default 0,
+  email text unique not null,
+  password_hash text not null,
+  avatar_data text default '',
   created_at timestamptz default now()
 );
 
-alter table public.profiles enable row level security;
+alter table public.players enable row level security;
+-- Intentionally NO direct client select/insert policies on players; access goes through login_player RPC.
 
-create policy "Profiles readable by authenticated users"
-  on public.profiles for select to authenticated using (true);
+-- 2. Single-call Sign-Up / Sign-In RPC (no email verification, no rate limits)
+create or replace function public.login_player(
+  p_name text,
+  p_email text,
+  p_password text,
+  p_avatar text default ''
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_row public.players%rowtype;
+  v_clean_email text := lower(trim(coalesce(p_email, '')));
+begin
+  if length(v_clean_email) < 3 or position('@' in v_clean_email) = 0 then
+    raise exception 'Please enter a valid email address';
+  end if;
 
-create policy "Users insert own profile"
-  on public.profiles for insert to authenticated with check (auth.uid() = id);
+  if length(coalesce(p_password, '')) < 4 then
+    raise exception 'Password must be at least 4 characters';
+  end if;
 
-create policy "Users update own profile"
-  on public.profiles for update to authenticated using (auth.uid() = id);
+  select * into v_row from public.players where email = v_clean_email;
 
--- 2. Match Results & Victory Certificates
+  if not found then
+    insert into public.players (name, email, password_hash, avatar_data)
+    values (
+      coalesce(nullif(trim(p_name), ''), 'Player'),
+      v_clean_email,
+      crypt(p_password, gen_salt('bf')),
+      coalesce(p_avatar, '')
+    )
+    returning * into v_row;
+  else
+    if v_row.password_hash <> crypt(p_password, v_row.password_hash) then
+      raise exception 'Incorrect password';
+    end if;
+
+    update public.players
+    set name = coalesce(nullif(trim(p_name), ''), v_row.name),
+        avatar_data = case when length(coalesce(p_avatar, '')) > 0 then p_avatar else v_row.avatar_data end
+    where id = v_row.id
+    returning * into v_row;
+  end if;
+
+  return jsonb_build_object(
+    'id', v_row.id,
+    'name', v_row.name,
+    'email', v_row.email,
+    'avatar', v_row.avatar_data
+  );
+end;
+$$;
+
+grant execute on function public.login_player(text, text, text, text) to anon, authenticated;
+
+-- 3. Match Results / Certificates
 create table if not exists public.match_results (
   id uuid primary key default gen_random_uuid(),
   room_code text not null,
-  player_id uuid references auth.users(id) on delete set null,
+  player_id uuid references public.players(id) on delete set null,
   player_name text not null,
   final_role text not null,
   outcome text not null,
@@ -36,24 +88,8 @@ create table if not exists public.match_results (
 
 alter table public.match_results enable row level security;
 
-create policy "Match results readable by all authenticated"
-  on public.match_results for select to authenticated using (true);
+create policy "Anyone can read match results"
+  on public.match_results for select to anon, authenticated using (true);
 
-create policy "Users insert own match result"
-  on public.match_results for insert to authenticated with check (auth.uid() = player_id);
-
--- 3. Public Storage Bucket for Player Avatars (shown in Lobby & Certificates, hidden on live map!)
-insert into storage.buckets (id, name, public)
-values ('avatars', 'avatars', true)
-on conflict (id) do nothing;
-
-create policy "Avatar images are publicly readable"
-  on storage.objects for select to public using (bucket_id = 'avatars');
-
-create policy "Authenticated users can upload own avatar"
-  on storage.objects for insert to authenticated
-  with check (bucket_id = 'avatars');
-
-create policy "Authenticated users can update own avatar"
-  on storage.objects for update to authenticated
-  using (bucket_id = 'avatars');
+create policy "Players can insert match results"
+  on public.match_results for insert to anon, authenticated with check (true);

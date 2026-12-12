@@ -432,33 +432,7 @@ html, body {
 }
 .icon-pill.on { background: var(--volt); color: #0c0e13; border-color: var(--volt); }
 
-.practice-drawer {
-  position: absolute;
-  top: 80px;
-  left: 12px;
-  right: 12px;
-  z-index: 20;
-  display: none;
-  flex-wrap: wrap;
-  gap: 6px;
-  background: rgba(16, 19, 27, 0.96);
-  border: 1px solid var(--border);
-  border-radius: 16px;
-  padding: 10px;
-  box-shadow: 0 16px 34px rgba(0, 0, 0, 0.65);
-}
-.practice-drawer.open { display: flex; }
-
-.prac-btn {
-  font-size: 0.67rem;
-  font-weight: 700;
-  padding: 6px 9px;
-  border-radius: 999px;
-  background: #1f2432;
-  border: 1px solid var(--border);
-  color: var(--text);
-  cursor: pointer;
-}
+.icon-pill.danger { border-color: rgba(255, 59, 92, 0.5); color: #ff8ca0; }
 
 /* Gate Alert Floating Pill */
 .gate-pill {
@@ -630,6 +604,65 @@ html, body {
 }
 
 /* Certificate Modal */
+.choice-card {
+  background: var(--sheet);
+  border: 1px solid var(--border);
+  border-radius: 22px;
+  padding: 18px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  cursor: pointer;
+  text-align: left;
+  color: var(--text);
+  transition: transform 0.14s ease, border-color 0.14s ease;
+}
+.choice-card:active { transform: scale(0.98); }
+.choice-card.primary {
+  border-color: rgba(198, 255, 51, 0.55);
+  background: linear-gradient(155deg, rgba(198, 255, 51, 0.14) 0%, #151821 70%);
+}
+.choice-card h3 { font-size: 1.05rem; font-weight: 900; letter-spacing: 0.03em; }
+.choice-card p { font-size: 0.78rem; color: var(--muted); line-height: 1.4; }
+
+.countdown-num {
+  font-size: 4.5rem;
+  font-weight: 900;
+  line-height: 1;
+  color: var(--volt);
+  font-variant-numeric: tabular-nums;
+  text-shadow: 0 0 32px var(--volt-glow);
+}
+
+.role-reveal-pill {
+  padding: 10px 22px;
+  border-radius: 999px;
+  font-size: 1.05rem;
+  font-weight: 900;
+  letter-spacing: 0.08em;
+  background: rgba(198, 255, 51, 0.14);
+  border: 2px solid var(--volt);
+  color: var(--volt);
+}
+.role-reveal-pill.shade {
+  background: var(--crimson-soft);
+  border-color: var(--crimson);
+  color: #ff8ca0;
+}
+
+.waiting-box {
+  width: 100%;
+  padding: 14px;
+  border-radius: 999px;
+  background: #151821;
+  border: 1px solid var(--border);
+  color: var(--volt);
+  font-size: 0.82rem;
+  font-weight: 800;
+  text-align: center;
+  letter-spacing: 0.06em;
+}
+
 .modal-overlay {
   position: absolute;
   inset: 0;

@@ -1,27 +1,27 @@
 # WILDERNESS IN THE DARK NIGHT
 
-Real-time nighttime GPS survival, coin-heist & extraction game for `3–20` friends (configurable up to `50/100`), designed for **Vercel + Supabase** (1-click deploy) with a built-in **Offline Practice Mode** to test locally right away.
+Real-time nighttime 3D GPS survival, coin-heist & extraction PWA for `2–20` friends (configurable up to `50/100`), built for **Vercel + Supabase Realtime**.
 
 ---
 
-## Quick Setup (Vercel + Supabase — 3 Minutes)
+## Quick Production Setup (2 Minutes)
 
-1. **Create a Free Supabase Project** at [supabase.com](https://supabase.com):
-   * Open **SQL Editor** → paste and run `supabase_setup.sql`.
-   * Open **Authentication → Providers → Email** → toggle **Confirm email = OFF** (instant signup with just Name + Email + Password, no email verification needed!).
-   * Copy your **Project URL** (`SUPABASE_URL`) and **Anon Public Key** (`SUPABASE_ANON_KEY`) from **Project Settings → API**.
+1. **Supabase SQL Setup (1 Paste):**
+   * Create a free project at [supabase.com](https://supabase.com).
+   * Open **SQL Editor → New query**, paste **[supabase_setup.sql](file:///C:/Users/vivek/Desktop/wilderness-in-the-dark-night/supabase_setup.sql)**, and click **Run**.
+   * *(No email verification or Auth rate-limit headaches—accounts use `pgcrypto` directly.)*
 2. **Deploy to Vercel:**
-   * Upload/push this folder to Vercel (`vercel` CLI or GitHub import).
-   * Add two Environment Variables in Vercel:
-     * `SUPABASE_URL`
-     * `SUPABASE_ANON_KEY`
-   * Redeploy once—done!
+   * Import this repo on [vercel.com](https://vercel.com).
+   * Add two Environment Variables from Supabase **Project Settings → API Keys**:
+     * `SUPABASE_URL` (`https://<your-project-id>.supabase.co` — without `/rest/v1/`)
+     * `SUPABASE_ANON_KEY` (your `anon public` / `Publishable` key — never the `service_role` secret key)
+   * Redeploy once and install via Chrome (`Install App`) for full-screen standalone play without the URL bar.
 
 ---
 
-## Local Testing (Right Now on PC/Phone)
+## Local Development & Verification
 
 ```bash
-npm run local
+npm test      # Runs unit, PWA, serverless & live HTTP integration tests
+npm run local # Starts local server at http://localhost:3000
 ```
-Open `http://localhost:3000` in your browser. Even before connecting Supabase, you can test the **Full-Screen GBA + Real Dark Map UI**, **Avatar Upload**, **Lobby Invite Code**, **Pocket vs. Vault Coins**, **30s Exit Gates**, **Overwatch Commander**, **Final 20% Last-Hope Gates**, and **Downloadable PNG Victory Certificate**.

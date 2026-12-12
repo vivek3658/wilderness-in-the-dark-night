@@ -2,17 +2,23 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { I18N } from './i18n.js';
 import { playerMarkerHtml, coinMarkerHtml, vaultMarkerHtml, gateMarkerHtml } from './sprites.js';
 import { renderCertificateCanvas } from './certificate.js';
-import { haversineM, offsetLatLng, circleGeoJSON, isSpeedTamper } from './game-utils.js';
+import {
+  haversineM,
+  offsetLatLng,
+  bearingDeg,
+  compassDirection,
+  circleGeoJSON,
+  isSpeedTamper,
+  assignMatchRoles
+} from './game-utils.js';
 
 const CFG = window.APP_CONFIG || {};
 const GAME_NAME = CFG.GAME_NAME || 'WILDERNESS IN THE DARK NIGHT';
-const PROFILE_CACHE_KEY = 'wilderness_profile_v1';
+const PROFILE_CACHE_KEY = 'wilderness_prod_user_v1';
 
 document.title = GAME_NAME;
 document.getElementById('brandHeader').textContent = GAME_NAME;
-document.getElementById('lobbyGameName').textContent = GAME_NAME;
 
-// Keyless OpenStreetMap raster style paired with .map-twilight CSS filter for crisp, bright slate streets
 const OSM_LIGHT_STYLE = {
   version: 8,
   sources: {
@@ -27,19 +33,21 @@ const OSM_LIGHT_STYLE = {
 const app = {
   lang: 'en',
   supabase: null,
-  onlineMode: false,
   channel: null,
-  user: { id: 'local-1', name: 'Aarav', email: '', avatarDataUrl: '' },
-  roster: [],
-  roomCode: 'NIGHT-404',
+  user: null, // { id, name, email, avatar }
+  isHost: false,
+  roomCode: '',
+  matchId: '',
   terrain: 'ground',
   durationMins: 60,
   maxCap: 20,
+  prepLeft: 0,
   totalSec: 3600,
   secLeft: 3600,
   nextCoinSec: 120,
   lightOn: true,
   is3D: true,
+  followGps: true,
   tamperFlag: false,
   lastGps: null,
   lastBroadcastAt: 0,
@@ -48,6 +56,7 @@ const app = {
   map: null,
   mapFallbackApplied: false,
   markers: [],
+  roster: [],
   players: [],
   coins: [],
   vaults: [],
@@ -55,13 +64,14 @@ const app = {
   owPing: null,
   watchId: null,
   tickHandle: null,
+  prepHandle: null,
   wakeLock: null,
   deferredInstallPrompt: null
 };
 
 const T = (k) => (I18N[app.lang]?.[k] || I18N.en[k] || k);
 
-// PWA Installability & Service Worker Registration
+// PWA Service Worker & Standalone Install
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {
     navigator.serviceWorker.register('/sw.js').catch(() => {});
@@ -103,45 +113,42 @@ async function requestWakeLock() {
     if ('wakeLock' in navigator && !app.wakeLock) {
       app.wakeLock = await navigator.wakeLock.request('screen');
     }
-  } catch { /* Wake lock optional */ }
+  } catch { /* ignore */ }
+}
+
+function releaseWakeLock() {
+  if (app.wakeLock) {
+    app.wakeLock.release().catch(() => {});
+    app.wakeLock = null;
+  }
 }
 
 function setToast(msg) {
   document.getElementById('toastText').textContent = msg;
 }
 
-function loadCachedProfile() {
+function loadSession() {
   try {
     const saved = JSON.parse(localStorage.getItem(PROFILE_CACHE_KEY) || 'null');
-    if (saved) {
-      if (saved.name) {
-        app.user.name = saved.name;
-        document.getElementById('authName').value = saved.name;
+    if (saved?.id && saved?.email) {
+      app.user = saved;
+      document.getElementById('authName').value = saved.name || '';
+      document.getElementById('authEmail').value = saved.email || '';
+      if (saved.avatar) {
+        document.getElementById('avatarPreview').innerHTML = `<img src="${saved.avatar}" alt="Avatar" />`;
       }
-      if (saved.email) {
-        app.user.email = saved.email;
-        document.getElementById('authEmail').value = saved.email;
-      }
-      if (saved.avatarDataUrl) {
-        app.user.avatarDataUrl = saved.avatarDataUrl;
-        document.getElementById('avatarPreview').innerHTML = `<img src="${saved.avatarDataUrl}" alt="Avatar" />`;
-      }
+      return true;
     }
-  } catch { /* ignore storage errors */ }
+  } catch { /* ignore */ }
+  return false;
 }
 
-function saveCachedProfile() {
-  try {
-    localStorage.setItem(PROFILE_CACHE_KEY, JSON.stringify({
-      name: app.user.name,
-      email: app.user.email,
-      avatarDataUrl: app.user.avatarDataUrl
-    }));
-  } catch { /* ignore quota */ }
+function saveSession(user) {
+  app.user = user;
+  try { localStorage.setItem(PROFILE_CACHE_KEY, JSON.stringify(user)); } catch { /* ignore */ }
 }
 
-async function initSupabase() {
-  loadCachedProfile();
+async function initBackend() {
   let url = CFG.SUPABASE_URL || '';
   let key = CFG.SUPABASE_ANON_KEY || '';
   try {
@@ -151,23 +158,28 @@ async function initSupabase() {
       url = data.supabaseUrl || url;
       key = data.supabaseAnonKey || key;
     }
-  } catch { /* Silent local fallback */ }
+  } catch { /* ignore */ }
   if (url && key) app.supabase = createClient(url, key);
+
+  if (loadSession()) {
+    enterChoiceScreen();
+  }
 }
 
-function resizeImageToDataUrl(file) {
+// Compress Avatar to ~4KB 128x128 JPEG for zero storage overhead & instant sync
+function resizeAvatar(file) {
   return new Promise((resolve) => {
     const reader = new FileReader();
     reader.onload = () => {
       const img = new Image();
       img.onload = () => {
         const c = document.createElement('canvas');
-        c.width = 192;
-        c.height = 192;
+        c.width = 128;
+        c.height = 128;
         const ctx = c.getContext('2d');
         const min = Math.min(img.width, img.height);
-        ctx.drawImage(img, (img.width - min) / 2, (img.height - min) / 2, min, min, 0, 0, 192, 192);
-        resolve(c.toDataURL('image/jpeg', 0.78));
+        ctx.drawImage(img, (img.width - min) / 2, (img.height - min) / 2, min, min, 0, 0, 128, 128);
+        resolve(c.toDataURL('image/jpeg', 0.72));
       };
       img.src = reader.result;
     };
@@ -175,209 +187,366 @@ function resizeImageToDataUrl(file) {
   });
 }
 
+let pendingAvatarData = '';
 document.getElementById('avatarInput').addEventListener('change', async (e) => {
   const file = e.target.files?.[0];
   if (!file) return;
-  app.user.avatarDataUrl = await resizeImageToDataUrl(file);
-  document.getElementById('avatarPreview').innerHTML = `<img src="${app.user.avatarDataUrl}" alt="Avatar" />`;
-  saveCachedProfile();
+  pendingAvatarData = await resizeAvatar(file);
+  document.getElementById('avatarPreview').innerHTML = `<img src="${pendingAvatarData}" alt="Avatar" />`;
 });
 
+// Strict Production Auth via login_player RPC (Zero email rate limit!)
 document.getElementById('loginBtn').onclick = async () => {
-  const name = document.getElementById('authName').value.trim() || 'Aarav';
+  const name = document.getElementById('authName').value.trim();
   const email = document.getElementById('authEmail').value.trim();
-  const password = document.getElementById('authPass').value.trim();
+  const password = document.getElementById('authPass').value;
   const status = document.getElementById('authStatus');
 
-  app.user.name = name;
-  app.user.email = email;
-  saveCachedProfile();
+  if (!name || name.length < 2) { status.textContent = 'Enter your name (min 2 chars).'; return; }
+  if (!email || !email.includes('@')) { status.textContent = 'Enter a valid email address.'; return; }
+  if (!password || password.length < 4) { status.textContent = 'Password must be at least 4 characters.'; return; }
 
   if (!app.supabase) {
-    app.onlineMode = false;
-    enterLobby();
+    status.textContent = 'Server configuration missing. Check deployment settings.';
     return;
   }
 
-  if (!email || !password) {
-    status.textContent = 'Enter email & password (or tap Quick Play).';
+  status.textContent = 'Verifying...';
+  const avatarToSave = pendingAvatarData || app.user?.avatar || '';
+  const { data, error } = await app.supabase.rpc('login_player', {
+    p_name: name,
+    p_email: email,
+    p_password: password,
+    p_avatar: avatarToSave
+  });
+
+  if (error || !data) {
+    status.textContent = error?.message || 'Sign-in failed. Try again.';
     return;
   }
 
-  status.textContent = 'Signing in...';
-  let { data, error } = await app.supabase.auth.signInWithPassword({ email, password });
-  if (error) {
-    const signUp = await app.supabase.auth.signUp({ email, password, options: { data: { name } } });
-    if (signUp.error) { status.textContent = signUp.error.message; return; }
-    data = signUp.data;
-  }
-
-  if (data?.user) {
-    app.user.id = data.user.id;
-    let avatarUrl = '';
-    if (app.user.avatarDataUrl.startsWith('data:')) {
-      const blob = await (await fetch(app.user.avatarDataUrl)).blob();
-      const filePath = `${app.user.id}/avatar.jpg`;
-      await app.supabase.storage.from('avatars').upload(filePath, blob, { upsert: true });
-      avatarUrl = app.supabase.storage.from('avatars').getPublicUrl(filePath)?.data?.publicUrl || '';
-    }
-    // Single DB write on login (zero DB calls during live match!)
-    await app.supabase.from('profiles').upsert({ id: app.user.id, name, email, avatar_url: avatarUrl });
-    app.onlineMode = true;
-    status.textContent = '';
-    enterLobby();
-  }
+  status.textContent = '';
+  saveSession({
+    id: data.id,
+    name: data.name,
+    email: data.email,
+    avatar: data.avatar || avatarToSave
+  });
+  enterChoiceScreen();
 };
 
-document.getElementById('practiceBtn').onclick = () => {
-  app.user.name = document.getElementById('authName').value.trim() || 'Aarav';
-  saveCachedProfile();
-  app.onlineMode = false;
-  enterLobby();
-};
-
-function enterLobby() {
+function enterChoiceScreen() {
+  document.getElementById('choiceUserTag').textContent = app.user.name.toUpperCase();
   const urlRoom = new URLSearchParams(window.location.search).get('room');
-  if (urlRoom) document.getElementById('roomCodeInput').value = urlRoom.toUpperCase();
-  app.roomCode = document.getElementById('roomCodeInput').value.trim().toUpperCase() || 'NIGHT-404';
-  showScreen('lobbyScreen');
-  setupRosterAndChannel();
-}
-
-function setupRosterAndChannel() {
-  const bots = [
-    { id: app.user.id, name: app.user.name, avatar: app.user.avatarDataUrl },
-    { id: 'bot-2', name: 'Riya', avatar: '' },
-    { id: 'bot-3', name: 'Kabir', avatar: '' },
-    { id: 'bot-4', name: 'Dev', avatar: '' },
-    { id: 'bot-5', name: 'Meera', avatar: '' }
-  ];
-  app.roster = bots;
-  renderRoster(app.onlineMode ? [{ id: app.user.id, name: app.user.name, avatar: app.user.avatarDataUrl }] : bots);
-
-  if (app.onlineMode && app.supabase) {
-    if (app.channel) app.supabase.removeChannel(app.channel);
-    app.channel = app.supabase.channel(`room:${app.roomCode}`, { config: { presence: { key: app.user.id } } });
-    app.channel
-      .on('presence', { event: 'sync' }, () => {
-        const list = Object.values(app.channel.presenceState()).flat().map((p) => ({
-          id: p.id, name: p.name, avatar: p.avatar || ''
-        }));
-        if (list.length) {
-          app.roster = list;
-          renderRoster(list);
-        }
-      })
-      .on('broadcast', { event: 'game_event' }, ({ payload }) => handleRemoteEvent(payload))
-      .subscribe(async (st) => {
-        if (st === 'SUBSCRIBED') {
-          await app.channel.track({ id: app.user.id, name: app.user.name, avatar: app.user.avatarDataUrl });
-        }
-      });
+  if (urlRoom) {
+    app.isHost = false;
+    joinLobbyRoom(urlRoom.trim().toUpperCase());
+    return;
   }
+  showScreen('choiceScreen');
 }
 
-function renderRoster(list) {
-  document.getElementById('rosterGrid').innerHTML = list.map((p) => `
+document.getElementById('signOutBtn').onclick = () => {
+  localStorage.removeItem(PROFILE_CACHE_KEY);
+  app.user = null;
+  pendingAvatarData = '';
+  showScreen('authScreen');
+};
+
+document.getElementById('goCreateBtn').onclick = () => {
+  app.isHost = true;
+  const code = 'NIGHT-' + Math.floor(100 + Math.random() * 899);
+  joinLobbyRoom(code);
+};
+
+document.getElementById('goJoinBtn').onclick = () => {
+  document.getElementById('joinStatus').textContent = '';
+  showScreen('joinScreen');
+};
+
+document.getElementById('joinBackBtn').onclick = () => showScreen('choiceScreen');
+
+document.getElementById('joinConfirmBtn').onclick = () => {
+  const code = document.getElementById('joinCodeInput').value.trim().toUpperCase();
+  if (!code || code.length < 4) {
+    document.getElementById('joinStatus').textContent = 'Enter a valid Invite Code (e.g. NIGHT-404).';
+    return;
+  }
+  app.isHost = false;
+  joinLobbyRoom(code);
+};
+
+// Lobby & Presence Sync
+function joinLobbyRoom(code) {
+  app.roomCode = code;
+  document.getElementById('lobbyCodeDisplay').textContent = code;
+  document.getElementById('lobbyRoleBadge').textContent = app.isHost ? 'HOST' : 'PLAYER';
+  document.getElementById('lobbyError').textContent = '';
+
+  document.getElementById('startMatchBtn').style.display = app.isHost ? 'flex' : 'none';
+  document.getElementById('waitingHostBox').style.display = app.isHost ? 'none' : 'block';
+  document.querySelectorAll('#hostSettingsCard .chip').forEach((c) => {
+    c.disabled = !app.isHost;
+    c.style.pointerEvents = app.isHost ? 'auto' : 'none';
+  });
+
+  showScreen('lobbyScreen');
+  connectRoomChannel();
+}
+
+function connectRoomChannel() {
+  if (!app.supabase) return;
+  if (app.channel) app.supabase.removeChannel(app.channel);
+
+  app.channel = app.supabase.channel(`room:${app.roomCode}`, {
+    config: { presence: { key: app.user.id } }
+  });
+
+  app.channel
+    .on('presence', { event: 'sync' }, () => {
+      const raw = Object.values(app.channel.presenceState()).flat();
+      const mapById = new Map();
+      for (const p of raw) {
+        if (p?.id) mapById.set(p.id, { id: p.id, name: p.name, avatar: p.avatar || '', isHost: Boolean(p.isHost) });
+      }
+      app.roster = Array.from(mapById.values()).sort((a, b) => a.id.localeCompare(b.id));
+      renderRoster();
+    })
+    .on('broadcast', { event: 'game_event' }, ({ payload }) => handleRemoteEvent(payload))
+    .subscribe(async (st) => {
+      if (st === 'SUBSCRIBED') {
+        await app.channel.track({
+          id: app.user.id,
+          name: app.user.name,
+          avatar: app.user.avatar || '',
+          isHost: app.isHost
+        });
+      }
+    });
+}
+
+function renderRoster() {
+  document.getElementById('rosterCount').textContent = String(app.roster.length);
+  document.getElementById('rosterGrid').innerHTML = app.roster.map((p) => `
     <div class="roster-card">
       ${p.avatar ? `<img src="${p.avatar}" alt="${p.name}" />` : `<div class="roster-fallback">${(p.name || 'P')[0].toUpperCase()}</div>`}
-      <div style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${p.name}</div>
+      <div style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${p.name}${p.isHost ? ' ★' : ''}</div>
     </div>
   `).join('');
 }
 
-document.getElementById('newCodeBtn').onclick = () => {
-  const code = 'NIGHT-' + Math.floor(100 + Math.random() * 899);
-  document.getElementById('roomCodeInput').value = code;
-  app.roomCode = code;
-  setupRosterAndChannel();
-};
-
 document.getElementById('copyInviteBtn').onclick = async () => {
-  const code = document.getElementById('roomCodeInput').value.trim().toUpperCase();
-  const link = `${location.origin}${location.pathname}?room=${encodeURIComponent(code)}`;
+  const link = `${location.origin}${location.pathname}?room=${encodeURIComponent(app.roomCode)}`;
   try { await navigator.clipboard.writeText(link); } catch { /* ignore */ }
   document.getElementById('copyInviteBtn').textContent = 'Copied!';
   setTimeout(() => { document.getElementById('copyInviteBtn').textContent = T('btnCopy'); }, 1500);
 };
 
+document.getElementById('leaveLobbyBtn').onclick = () => leaveCurrentRoom();
+
 document.querySelectorAll('#terrainChips .chip').forEach((c) => {
   c.onclick = () => {
+    if (!app.isHost) return;
     document.querySelectorAll('#terrainChips .chip').forEach((x) => x.classList.remove('on'));
     c.classList.add('on');
     app.terrain = c.dataset.terrain;
+    broadcastEvent({ type: 'lobby_settings', id: app.user.id, terrain: app.terrain, durationMins: app.durationMins, maxCap: app.maxCap });
   };
 });
 
 document.querySelectorAll('#durChips .chip').forEach((c) => {
   c.onclick = () => {
+    if (!app.isHost) return;
     document.querySelectorAll('#durChips .chip').forEach((x) => x.classList.remove('on'));
     c.classList.add('on');
     app.durationMins = Number(c.dataset.m);
+    broadcastEvent({ type: 'lobby_settings', id: app.user.id, terrain: app.terrain, durationMins: app.durationMins, maxCap: app.maxCap });
   };
 });
 
 document.querySelectorAll('#capChips .chip').forEach((c) => {
   c.onclick = () => {
+    if (!app.isHost) return;
     document.querySelectorAll('#capChips .chip').forEach((x) => x.classList.remove('on'));
     c.classList.add('on');
     app.maxCap = Number(c.dataset.cap);
+    broadcastEvent({ type: 'lobby_settings', id: app.user.id, terrain: app.terrain, durationMins: app.durationMins, maxCap: app.maxCap });
   };
 });
 
-document.getElementById('toggleDemoBtn').onclick = () => {
-  document.getElementById('practiceDrawer').classList.toggle('open');
-};
-
-document.getElementById('toggle3dBtn').onclick = () => {
-  app.is3D = !app.is3D;
-  document.getElementById('toggle3dBtn').classList.toggle('on', app.is3D);
-  if (app.map) {
-    app.map.easeTo({ pitch: app.is3D ? 54 : 0, bearing: app.is3D ? -15 : 0, duration: 450 });
-  }
-};
-
+// STRICT HOST START -> 30-SECOND SYNCHRONIZED COUNTDOWN FOR EVERYONE
 document.getElementById('startMatchBtn').onclick = () => {
-  app.roomCode = document.getElementById('roomCodeInput').value.trim().toUpperCase() || 'NIGHT-404';
-  startMatch(true);
-};
-
-function startMatch(isHostTrigger = false) {
-  showScreen('gameScreen');
-  requestWakeLock();
-  const hudAv = document.getElementById('hudAvatar');
-  hudAv.innerHTML = app.user.avatarDataUrl
-    ? `<img src="${app.user.avatarDataUrl}" alt="Me" />`
-    : (app.user.name || 'A')[0].toUpperCase();
-
-  app.totalSec = app.durationMins * 60;
-  app.secLeft = app.totalSec;
-  app.nextCoinSec = CFG.COIN_INTERVAL_SEC || 120;
-  app.lightOn = true;
-  app.tamperFlag = false;
-  app.gate = null;
-  app.owPing = null;
+  if (!app.isHost) return;
+  const errEl = document.getElementById('lobbyError');
+  if (app.roster.length < 2) {
+    errEl.textContent = 'Minimum 2 players required in lobby to start.';
+    return;
+  }
+  errEl.textContent = '';
 
   const startWithCenter = (centerCoords) => {
     app.center = centerCoords;
-    initMapAndEntities(isHostTrigger);
+    const assigned = assignMatchRoles(app.roster);
+    const matchId = `${app.roomCode}-${Date.now()}`;
+    const vaults = [
+      { id: 'A', pos: offsetLatLng(app.center, -95, 55) },
+      { id: 'B', pos: offsetLatLng(app.center, 95, -55) }
+    ];
+    const coins = [
+      { id: 1, pos: offsetLatLng(app.center, 45, 65) },
+      { id: 2, pos: offsetLatLng(app.center, -58, -55) }
+    ];
+    const players = assigned.map((p, idx) => ({
+      id: p.id,
+      name: p.name,
+      role: p.role,
+      pos: offsetLatLng(app.center, (idx % 2 === 0 ? 6 : -6), idx * 4),
+      pocket: 0,
+      vaulted: 0,
+      lightOn: true
+    }));
+
+    const payload = {
+      type: 'countdown_start',
+      id: app.user.id,
+      matchId,
+      prepLeft: 30,
+      center: app.center,
+      terrain: app.terrain,
+      durationMins: app.durationMins,
+      vaults,
+      coins,
+      players
+    };
+    beginSynchronizedCountdown(payload);
+    broadcastEvent(payload);
   };
 
   if (navigator.geolocation) {
     navigator.geolocation.getCurrentPosition(
       (pos) => startWithCenter([pos.coords.latitude, pos.coords.longitude]),
       () => startWithCenter(app.center),
-      { enableHighAccuracy: true, timeout: 3000 }
+      { enableHighAccuracy: true, timeout: 3500 }
     );
   } else {
     startWithCenter(app.center);
+  }
+};
+
+function beginSynchronizedCountdown(payload) {
+  if (app.matchId === payload.matchId) return; // Idempotent guard
+  app.matchId = payload.matchId;
+  app.center = payload.center;
+  app.terrain = payload.terrain;
+  app.durationMins = payload.durationMins;
+  app.vaults = payload.vaults;
+  app.coins = payload.coins;
+  app.players = payload.players;
+  app.totalSec = app.durationMins * 60;
+  app.secLeft = app.totalSec;
+  app.nextCoinSec = CFG.COIN_INTERVAL_SEC || 120;
+  app.prepLeft = payload.prepLeft ?? 30;
+  app.lightOn = true;
+  app.tamperFlag = false;
+  app.gate = null;
+  app.owPing = null;
+
+  showScreen('gameScreen');
+  requestWakeLock();
+  initMap();
+
+  const me = app.players.find((p) => p.id === app.user.id);
+  const pill = document.getElementById('prepRolePill');
+  pill.textContent = me?.role === 'shade' ? T('shade') : T('runner');
+  pill.className = 'role-reveal-pill' + (me?.role === 'shade' ? ' shade' : '');
+  document.getElementById('prepRoleSub').textContent = me?.role === 'shade'
+    ? 'Wait 30s, then hunt Runners carrying Pocket Coins!'
+    : 'Runners scatter now! Collect 3 Coins & deposit in Vaults!';
+
+  const hudAv = document.getElementById('hudAvatar');
+  hudAv.innerHTML = app.user.avatar
+    ? `<img src="${app.user.avatar}" alt="Me" />`
+    : (app.user.name || 'A')[0].toUpperCase();
+
+  document.getElementById('countdownModal').classList.add('show');
+  document.getElementById('prepTimerNum').textContent = String(app.prepLeft);
+  vibrate([100, 50, 100]);
+
+  if (app.prepHandle) clearInterval(app.prepHandle);
+  app.prepHandle = setInterval(() => {
+    app.prepLeft--;
+    document.getElementById('prepTimerNum').textContent = String(Math.max(0, app.prepLeft));
+
+    // Host rebroadcasts countdown_start every 3s so late/packet-dropped phones catch up!
+    if (app.isHost && app.prepLeft > 0 && app.prepLeft % 3 === 0) {
+      broadcastEvent({
+        type: 'countdown_start',
+        id: app.user.id,
+        matchId: app.matchId,
+        prepLeft: app.prepLeft,
+        center: app.center,
+        terrain: app.terrain,
+        durationMins: app.durationMins,
+        vaults: app.vaults,
+        coins: app.coins,
+        players: app.players
+      });
+    }
+
+    if (app.prepLeft <= 0) {
+      clearInterval(app.prepHandle);
+      app.prepHandle = null;
+      document.getElementById('countdownModal').classList.remove('show');
+      vibrate([120, 40, 120]);
+      startActiveGameplay();
+    }
+  }, 1000);
+}
+
+function initMap() {
+  if (!app.map) {
+    app.map = new maplibregl.Map({
+      container: 'map',
+      style: 'https://tiles.openfreemap.org/styles/liberty',
+      center: [app.center[1], app.center[0]],
+      zoom: 17.5,
+      pitch: app.is3D ? 54 : 0,
+      bearing: app.is3D ? -15 : 0,
+      antialias: true
+    });
+
+    app.map.on('error', () => {
+      if (!app.mapFallbackApplied) {
+        app.mapFallbackApplied = true;
+        app.map.setStyle(OSM_LIGHT_STYLE);
+      }
+    });
+
+    app.map.on('style.load', () => setupVectorLayers());
+
+    // Pause GPS auto-follow if user drags manually
+    app.map.on('dragstart', () => {
+      app.followGps = false;
+      document.getElementById('followGpsBtn').classList.remove('on');
+    });
+
+    app.map.on('click', (e) => {
+      const me = app.players.find((p) => p.id === app.user.id);
+      if (me && me.role === 'overwatch') {
+        app.owPing = { pos: [e.lngLat.lat, e.lngLat.lng], ttl: 10 };
+        broadcastEvent({ type: 'ow_ping', id: app.user.id, pos: app.owPing.pos });
+        setToast('Overwatch beacon dropped!');
+        drawMapEntities();
+      }
+    });
+  } else {
+    app.map.jumpTo({ center: [app.center[1], app.center[0]], zoom: 17.5, pitch: app.is3D ? 54 : 0 });
+    setupVectorLayers();
   }
 }
 
 function setupVectorLayers() {
   if (!app.map || !app.map.isStyleLoaded()) return;
-
-  // Color #4e0fd9 renders as Electric Volt-Lime (#b5ef28) through .map-twilight CSS filter
   const lineCol = '#4e0fd9';
   const radius = app.terrain === 'ground' ? 220 : 280;
 
@@ -404,97 +573,7 @@ function setupVectorLayers() {
   }
 }
 
-function initMapAndEntities(broadcastStart = false) {
-  if (!app.map) {
-    app.map = new maplibregl.Map({
-      container: 'map',
-      style: 'https://tiles.openfreemap.org/styles/liberty',
-      center: [app.center[1], app.center[0]],
-      zoom: 17.2,
-      pitch: app.is3D ? 54 : 0,
-      bearing: app.is3D ? -15 : 0,
-      antialias: true
-    });
-
-    app.map.on('error', () => {
-      if (!app.mapFallbackApplied) {
-        app.mapFallbackApplied = true;
-        app.map.setStyle(OSM_LIGHT_STYLE);
-      }
-    });
-
-    app.map.on('style.load', () => {
-      setupVectorLayers();
-    });
-
-    app.map.on('click', (e) => {
-      const me = app.players.find((p) => p.id === app.user.id);
-      if (!me) return;
-      const clicked = [e.lngLat.lat, e.lngLat.lng];
-      if (me.role === 'overwatch') {
-        app.owPing = { pos: clicked, ttl: 10 };
-        broadcastEvent({ type: 'ow_ping', pos: clicked });
-        setToast('Overwatch beacon dropped on 3D map!');
-        drawMapEntities();
-      } else if (!app.onlineMode) {
-        moveMeTo(clicked);
-      }
-    });
-  } else {
-    app.map.jumpTo({ center: [app.center[1], app.center[0]], zoom: 17.2, pitch: app.is3D ? 54 : 0 });
-    setupVectorLayers();
-  }
-
-  if (app.onlineMode && app.roster.length > 1) {
-    const shadeIdx = Math.floor(Math.random() * app.roster.length);
-    app.vaults = [
-      { id: 'A', pos: offsetLatLng(app.center, -95, 55) },
-      { id: 'B', pos: offsetLatLng(app.center, 95, -55) }
-    ];
-    app.coins = [
-      { id: 1, pos: offsetLatLng(app.center, 45, 65) },
-      { id: 2, pos: offsetLatLng(app.center, -58, -55) }
-    ];
-    app.players = app.roster.map((r, idx) => ({
-      id: r.id,
-      name: r.name,
-      role: idx === shadeIdx ? 'shade' : 'runner',
-      pos: offsetLatLng(app.center, (idx - 1) * 18, (idx % 2 === 0 ? 12 : -12)),
-      pocket: 0,
-      vaulted: 0,
-      lightOn: true
-    }));
-
-    if (broadcastStart) {
-      broadcastEvent({
-        type: 'match_start',
-        id: app.user.id,
-        center: app.center,
-        terrain: app.terrain,
-        durationMins: app.durationMins,
-        vaults: app.vaults,
-        coins: app.coins,
-        players: app.players
-      });
-    }
-  } else {
-    app.vaults = [
-      { id: 'A', pos: offsetLatLng(app.center, -90, 50) },
-      { id: 'B', pos: offsetLatLng(app.center, 90, -50) }
-    ];
-    app.coins = [
-      { id: 1, pos: offsetLatLng(app.center, 42, 65) },
-      { id: 2, pos: offsetLatLng(app.center, -58, -55) }
-    ];
-    app.players = [
-      { id: app.user.id, name: app.user.name, role: 'runner', pos: [...app.center], pocket: 0, vaulted: 0, lightOn: true },
-      { id: 'bot-2', name: 'Riya', role: 'runner', pos: offsetLatLng(app.center, 34, 28), pocket: 1, vaulted: 1, lightOn: true },
-      { id: 'bot-3', name: 'Kabir', role: 'runner', pos: offsetLatLng(app.center, -46, 22), pocket: 0, vaulted: 2, lightOn: false },
-      { id: 'bot-4', name: 'Dev', role: 'runner', pos: offsetLatLng(app.center, 66, -38), pocket: 1, vaulted: 0, lightOn: true },
-      { id: 'bot-5', name: 'Meera', role: 'shade', pos: offsetLatLng(app.center, -80, -76), pocket: 0, vaulted: 0, lightOn: true }
-    ];
-  }
-
+function startActiveGameplay() {
   startLiveGpsWatch();
   if (app.tickHandle) clearInterval(app.tickHandle);
   app.tickHandle = setInterval(gameTick, 1000);
@@ -507,48 +586,55 @@ function startLiveGpsWatch() {
   if (!navigator.geolocation) return;
   app.watchId = navigator.geolocation.watchPosition(
     (pos) => {
-      if (!app.onlineMode) return;
       const next = [pos.coords.latitude, pos.coords.longitude];
       const now = Date.now();
       const moved = app.lastGps ? haversineM(app.lastGps.pos, next) : 99;
       if (moved >= 2 || now - app.lastBroadcastAt >= 1500) {
-        moveMeTo(next);
+        onMyGpsUpdate(next);
       }
     },
-    () => {},
+    () => setToast('GPS signal weak — step into open sky.'),
     { enableHighAccuracy: true, maximumAge: 1000 }
   );
 }
 
-function moveMeTo(newPos) {
+function onMyGpsUpdate(newPos) {
   const me = app.players.find((p) => p.id === app.user.id);
   if (!me || me.role === 'overwatch' || me.role === 'captured') return;
 
   const now = Date.now();
-  if (app.onlineMode && app.lastGps && isSpeedTamper(app.lastGps.pos, app.lastGps.ts, newPos, now, 14)) {
+  if (app.lastGps && isSpeedTamper(app.lastGps.pos, app.lastGps.ts, newPos, now, 14)) {
     app.tamperFlag = true;
     vibrate([120, 60, 120]);
-    setToast('Speed anomaly detected — actions paused briefly.');
+    setToast('Speed limit exceeded — actions temporarily locked.');
+  } else {
+    app.tamperFlag = false;
   }
   app.lastGps = { pos: newPos, ts: now };
   me.pos = newPos;
+
+  if (app.followGps && app.map) {
+    app.map.easeTo({ center: [newPos[1], newPos[0]], duration: 500 });
+  }
 
   const limit = app.terrain === 'ground' ? 220 : 280;
   const out = haversineM(app.center, newPos) > limit;
   document.getElementById('mistBorder').classList.toggle('warn', out);
   if (out) vibrate([160, 80, 160]);
 
-  if (me.role !== 'shade') {
+  // Coin Pickup (Strict GPS proximity)
+  if (me.role !== 'shade' && !app.tamperFlag) {
     const cIdx = app.coins.findIndex((c) => haversineM(me.pos, c.pos) <= (CFG.PICKUP_RADIUS_M || 14));
     if (cIdx !== -1) {
       const taken = app.coins.splice(cIdx, 1)[0];
       me.pocket++;
       vibrate([60, 40, 60]);
-      setToast(`Grabbed Coin! Pocket = ${me.pocket} — Sprint to Vault A or B!`);
+      setToast(`Grabbed Coin! Pocket = ${me.pocket} — Deposit at Vault A or B!`);
       broadcastEvent({ type: 'coin_taken', id: app.user.id, coinId: taken.id });
     }
   }
 
+  // Exit Gate Check
   if (app.gate && (me.role === 'vanguard' || (app.gate.lastHope && me.role === 'runner'))) {
     if (haversineM(me.pos, app.gate.pos) <= 22) {
       triggerFinish('ESCAPED');
@@ -556,7 +642,7 @@ function moveMeTo(newPos) {
     }
   }
 
-  if (now - app.lastBroadcastAt >= 1200 || !app.onlineMode) {
+  if (now - app.lastBroadcastAt >= 1200) {
     app.lastBroadcastAt = now;
     broadcastEvent({ type: 'pos', id: app.user.id, pos: me.pos, pocket: me.pocket, lightOn: me.lightOn, role: me.role });
   }
@@ -565,23 +651,36 @@ function moveMeTo(newPos) {
 }
 
 function broadcastEvent(payload) {
-  if (app.onlineMode && app.channel) {
+  if (app.channel) {
     app.channel.send({ type: 'broadcast', event: 'game_event', payload });
   }
 }
 
 function handleRemoteEvent(payload) {
-  if (!payload || payload.id === app.user.id) return;
-  if (payload.type === 'match_start') {
-    app.center = payload.center;
+  if (!payload || payload.id === app.user?.id) return;
+
+  if (payload.type === 'lobby_settings') {
     app.terrain = payload.terrain;
     app.durationMins = payload.durationMins;
-    app.vaults = payload.vaults;
+    app.maxCap = payload.maxCap;
+    document.querySelectorAll('#terrainChips .chip').forEach((c) => c.classList.toggle('on', c.dataset.terrain === app.terrain));
+    document.querySelectorAll('#durChips .chip').forEach((c) => c.classList.toggle('on', Number(c.dataset.m) === app.durationMins));
+    document.querySelectorAll('#capChips .chip').forEach((c) => c.classList.toggle('on', Number(c.dataset.cap) === app.maxCap));
+  } else if (payload.type === 'countdown_start') {
+    beginSynchronizedCountdown(payload);
+  } else if (payload.type === 'state_sync' && !app.isHost) {
+    app.secLeft = payload.secLeft;
+    app.nextCoinSec = payload.nextCoinSec;
     app.coins = payload.coins;
-    app.players = payload.players;
-    showScreen('gameScreen');
-    requestWakeLock();
-    initMapAndEntities(false);
+    app.gate = payload.gate;
+    for (const remoteP of payload.players) {
+      const localP = app.players.find((x) => x.id === remoteP.id);
+      if (localP && localP.id !== app.user.id) {
+        Object.assign(localP, { role: remoteP.role, pocket: remoteP.pocket, vaulted: remoteP.vaulted, lightOn: remoteP.lightOn });
+      }
+    }
+    drawMapEntities();
+    renderHud();
   } else if (payload.type === 'pos') {
     const t = app.players.find((p) => p.id === payload.id);
     if (t) {
@@ -592,16 +691,18 @@ function handleRemoteEvent(payload) {
     app.coins = app.coins.filter((c) => c.id !== payload.coinId);
     drawMapEntities();
   } else if (payload.type === 'coin_spawn') {
-    app.coins.push(payload.coin);
-    vibrate(40);
-    setToast('2-MIN COIN DROPPED! Grab it before rivals!');
-    drawMapEntities();
+    if (!app.coins.some((c) => c.id === payload.coin.id)) {
+      app.coins.push(payload.coin);
+      vibrate(40);
+      setToast('2-MIN COIN DROPPED! Grab it before rivals!');
+      drawMapEntities();
+    }
   } else if (payload.type === 'steal') {
     if (payload.victimId === app.user.id) {
       const me = app.players.find((p) => p.id === app.user.id);
       if (me && me.pocket > 0) me.pocket--;
       vibrate([120, 50, 120]);
-      setToast('A RIVAL STOLE YOUR COIN! Chase them down!');
+      setToast('A RIVAL STOLE YOUR COIN!');
       renderHud();
     }
   } else if (payload.type === 'capture') {
@@ -616,6 +717,10 @@ function handleRemoteEvent(payload) {
     vibrate([80, 40, 80]);
     drawMapEntities();
     renderHud();
+  } else if (payload.type === 'player_left') {
+    app.players = app.players.filter((p) => p.id !== payload.id);
+    setToast(`${payload.name || 'A player'} left the match.`);
+    drawMapEntities();
   } else if (payload.type === 'ow_msg') {
     vibrate(50);
     setToast(`OVERWATCH: ${payload.msg}`);
@@ -627,12 +732,47 @@ function handleRemoteEvent(payload) {
 
 function gameTick() {
   if (app.secLeft > 0) app.secLeft--;
-  app.nextCoinSec--;
-  if (app.nextCoinSec <= 0) {
-    app.nextCoinSec = CFG.COIN_INTERVAL_SEC || 120;
-    spawnRandomCoin();
-  }
   if (app.sonarCd > 0) app.sonarCd--;
+
+  // Host is the single clock, Coin-drop, Gate-open, & Sync authority
+  if (app.isHost) {
+    app.nextCoinSec--;
+    if (app.nextCoinSec <= 0) {
+      app.nextCoinSec = CFG.COIN_INTERVAL_SEC || 120;
+      const coin = { id: Date.now(), pos: offsetLatLng(app.center, (Math.random() - 0.5) * 210, (Math.random() - 0.5) * 210) };
+      app.coins.push(coin);
+      broadcastEvent({ type: 'coin_spawn', id: app.user.id, coin });
+      vibrate(40);
+      setToast('2-MIN COIN DROPPED!');
+    }
+
+    // Open Vanguard Gate every 6 minutes, OR Last-Hope Gate inside Final 20%
+    const isFinal20 = app.secLeft <= app.totalSec * (CFG.FINAL_HOPE_PCT || 0.2);
+    if (!app.gate && app.secLeft > 0) {
+      if (isFinal20 && app.secLeft % 180 === 0) {
+        app.gate = { pos: offsetLatLng(app.center, (Math.random() - 0.5) * 180, (Math.random() - 0.5) * 180), ttl: 30, lastHope: true };
+        broadcastEvent({ type: 'gate_open', id: app.user.id, gate: app.gate });
+      } else if (!isFinal20 && app.secLeft < app.totalSec && app.secLeft % 360 === 0) {
+        app.gate = { pos: offsetLatLng(app.center, (Math.random() - 0.5) * 180, (Math.random() - 0.5) * 180), ttl: 30, lastHope: false };
+        broadcastEvent({ type: 'gate_open', id: app.user.id, gate: app.gate });
+      }
+    }
+
+    if (app.secLeft % 3 === 0) {
+      broadcastEvent({
+        type: 'state_sync',
+        id: app.user.id,
+        secLeft: app.secLeft,
+        nextCoinSec: app.nextCoinSec,
+        coins: app.coins,
+        gate: app.gate,
+        players: app.players
+      });
+    }
+  } else {
+    app.nextCoinSec = Math.max(0, app.nextCoinSec - 1);
+  }
+
   if (app.gate) {
     app.gate.ttl--;
     if (app.gate.ttl <= 0) { app.gate = null; setToast('30s Exit Gate closed!'); }
@@ -642,7 +782,7 @@ function gameTick() {
     if (app.owPing.ttl <= 0) app.owPing = null;
   }
 
-  // Heartbeat haptic proximity alert when Shade approaches
+  // Heartbeat haptics near Shade
   const me = app.players.find((p) => p.id === app.user.id);
   if (me && me.role !== 'shade' && me.role !== 'overwatch' && me.role !== 'captured') {
     const shade = app.players.find((p) => p.role === 'shade');
@@ -653,22 +793,13 @@ function gameTick() {
     }
   }
 
-  if (!app.onlineMode) {
-    for (const p of app.players) {
-      if (p.id === app.user.id || p.role === 'captured' || p.role === 'overwatch') continue;
-      p.pos = offsetLatLng(p.pos, (Math.random() - 0.5) * 8, (Math.random() - 0.5) * 8);
-    }
+  if (app.secLeft <= 0 && me && me.role !== 'escaped' && me.role !== 'captured') {
+    triggerFinish(me.role === 'shade' ? 'ESCAPED' : 'TIME EXPIRED');
+    return;
   }
+
   drawMapEntities();
   renderHud();
-}
-
-function spawnRandomCoin() {
-  const coin = { id: Date.now(), pos: offsetLatLng(app.center, (Math.random() - 0.5) * 210, (Math.random() - 0.5) * 210) };
-  app.coins.push(coin);
-  broadcastEvent({ type: 'coin_spawn', id: app.user.id, coin });
-  vibrate(40);
-  setToast('2-MIN COIN DROPPED! Grab it before rivals!');
 }
 
 function addDomMarker(pos, html) {
@@ -682,9 +813,10 @@ function addDomMarker(pos, html) {
 
 function getNearestTarget(me) {
   if (!me) return null;
-  let target = null, label = 'Nearest Target', best = Infinity;
+  let target = null, label = 'Scanning', best = Infinity;
   if (app.gate && (me.role === 'vanguard' || app.gate.lastHope)) {
-    return { pos: app.gate.pos, dist: haversineM(me.pos, app.gate.pos), label: 'Exit Gate' };
+    const d = haversineM(me.pos, app.gate.pos);
+    return { pos: app.gate.pos, dist: d, arrow: compassDirection(bearingDeg(me.pos, app.gate.pos)), label: 'Exit Gate' };
   }
   if (me.pocket > 0 && me.role !== 'shade') {
     app.vaults.forEach((v) => {
@@ -702,7 +834,7 @@ function getNearestTarget(me) {
       if (d < best) { best = d; target = p.pos; label = 'Nearest Runner'; }
     });
   }
-  return target ? { pos: target, dist: best, label } : null;
+  return target ? { pos: target, dist: best, arrow: compassDirection(bearingDeg(me.pos, target)), label } : null;
 }
 
 function drawMapEntities() {
@@ -743,13 +875,13 @@ function drawMapEntities() {
       if (isShade && !p.lightOn && !(p.pocket > 0 && coinBlink) && p.role !== 'shade') return;
     }
     const visRole = (isMe || isOw || isShade) ? p.role : 'runner';
-    const label = isOw ? p.name : `Agent ${p.id === app.user.id ? '' : '#' + p.id.replace('bot-', '')}`;
+    const label = isOw ? p.name : 'Agent';
     addDomMarker(p.pos, playerMarkerHtml(visRole, isMe, p.pocket, label));
   });
 }
 
 function renderHud() {
-  const me = app.players.find((p) => p.id === app.user.id);
+  const me = app.players.find((p) => p.id === app.user?.id);
   if (!me) return;
 
   const mm = String(Math.floor(app.secLeft / 60)).padStart(2, '0');
@@ -767,7 +899,7 @@ function renderHud() {
   document.getElementById('vaultVal').textContent = `${me.vaulted}/3`;
 
   const nearest = getNearestTarget(me);
-  document.getElementById('nearestDist').innerHTML = nearest ? `${Math.round(nearest.dist)} <small>m</small>` : `-- <small>m</small>`;
+  document.getElementById('nearestDist').innerHTML = nearest ? `${nearest.arrow} ${Math.round(nearest.dist)} <small>m</small>` : `-- <small>m</small>`;
   document.getElementById('nearestLabel').innerHTML = `${nearest ? nearest.label : 'Scanning'} · <span id="roleVal" style="color:${me.role === 'shade' ? 'var(--crimson)' : 'var(--volt)'}; font-weight:800;">${T(me.role)}</span>`;
 
   const shade = app.players.find((p) => p.role === 'shade');
@@ -792,8 +924,8 @@ function renderHud() {
       <button class="act-tile" id="owB"><span class="ico">🪙</span><span class="lbl">Call Coin</span><span class="sub">Guide Runners</span></button>
     `;
     document.getElementById('owHintBtn').onclick = () => setToast('Tap anywhere on the 3D map to drop a beacon!');
-    document.getElementById('owA').onclick = () => { broadcastEvent({ type: 'ow_msg', msg: '⚠️ Shade nearby!' }); setToast('Sent warning to Runners!'); };
-    document.getElementById('owB').onclick = () => { broadcastEvent({ type: 'ow_msg', msg: '🪙 Coin spotted ahead!' }); setToast('Sent Coin alert to Runners!'); };
+    document.getElementById('owA').onclick = () => { broadcastEvent({ type: 'ow_msg', id: app.user.id, msg: '⚠️ Shade nearby!' }); setToast('Sent warning to Runners!'); };
+    document.getElementById('owB').onclick = () => { broadcastEvent({ type: 'ow_msg', id: app.user.id, msg: '🪙 Coin spotted ahead!' }); setToast('Sent Coin alert to Runners!'); };
   } else if (me.role === 'shade') {
     const canCapture = nearOther && nearOther.role !== 'shade';
     dock.innerHTML = `
@@ -816,13 +948,15 @@ function renderHud() {
     document.getElementById('capBtn').onclick = () => {
       if (!canCapture) return;
       for (let i = 0; i < nearOther.pocket; i++) {
-        app.coins.push({ id: Date.now() + i, pos: offsetLatLng(nearOther.pos, (Math.random() - 0.5) * 14, (Math.random() - 0.5) * 14) });
+        const dropped = { id: Date.now() + i, pos: offsetLatLng(nearOther.pos, (Math.random() - 0.5) * 14, (Math.random() - 0.5) * 14) };
+        app.coins.push(dropped);
+        broadcastEvent({ type: 'coin_spawn', id: app.user.id, coin: dropped });
       }
       nearOther.pocket = 0;
       nearOther.role = 'captured';
       broadcastEvent({ type: 'capture', id: app.user.id, victimId: nearOther.id });
       vibrate([80, 40, 80]);
-      setToast(`Captured ${nearOther.name}! Pocket coins dropped!`);
+      setToast(`Captured ${nearOther.name}!`);
       drawMapEntities();
       renderHud();
     };
@@ -846,7 +980,7 @@ function renderHud() {
     dock.innerHTML = `
       <button class="act-tile ${app.lightOn ? 'volt' : ''}" id="lightBtn">
         <span class="ico">${app.lightOn ? '🔦' : '🌑'}</span>
-        <span class="lbl">${app.lightOn ? 'Light ON' : 'Hidden'}</span>
+        <span class="lbl">${app.lightOn ? T('lightOn') : T('hideMode')}</span>
         <span class="sub">${app.lightOn ? 'Tap to Hide' : 'Invisible'}</span>
       </button>
       <button class="act-tile ${canSteal ? 'crimson' : ''}" id="stealBtn" ${!canSteal ? 'disabled' : ''}>
@@ -905,16 +1039,15 @@ async function triggerFinish(outcome) {
   await renderCertificateCanvas(document.getElementById('certCanvas'), {
     gameName: GAME_NAME,
     playerName: app.user.name,
-    avatarDataUrl: app.user.avatarDataUrl,
+    avatarDataUrl: app.user.avatar,
     role: (me?.role || 'runner').toUpperCase(),
     outcome,
     vaulted: me?.vaulted || 0,
     roomCode: app.roomCode,
-    shadeName: shade?.name || 'Meera'
+    shadeName: shade?.name || 'Hidden'
   });
 
-  // Single end-of-match DB write
-  if (app.onlineMode && app.supabase && app.user.id) {
+  if (app.supabase && app.user?.id) {
     await app.supabase.from('match_results').insert({
       room_code: app.roomCode,
       player_id: app.user.id,
@@ -926,45 +1059,42 @@ async function triggerFinish(outcome) {
   }
 }
 
-document.getElementById('pCoinBtn').onclick = () => spawnRandomCoin();
-document.getElementById('pNearBtn').onclick = () => {
-  const me = app.players.find((p) => p.id === app.user.id);
-  const other = app.players.find((p) => p.id !== app.user.id && p.role !== 'shade');
-  if (me && other) {
-    other.pos = offsetLatLng(me.pos, 4, 4);
-    other.pocket = Math.max(1, other.pocket);
-    setToast(`${other.name} is right beside you with ${other.pocket} Coin! Tap STEAL!`);
-    drawMapEntities();
-    renderHud();
+function leaveCurrentRoom() {
+  if (app.tickHandle) { clearInterval(app.tickHandle); app.tickHandle = null; }
+  if (app.prepHandle) { clearInterval(app.prepHandle); app.prepHandle = null; }
+  if (app.watchId && navigator.geolocation) { navigator.geolocation.clearWatch(app.watchId); app.watchId = null; }
+  releaseWakeLock();
+
+  if (app.channel) {
+    broadcastEvent({ type: 'player_left', id: app.user?.id, name: app.user?.name });
+    app.supabase?.removeChannel(app.channel);
+    app.channel = null;
   }
+
+  document.getElementById('countdownModal').classList.remove('show');
+  document.getElementById('leaveModal').classList.remove('show');
+  document.getElementById('certModal').classList.remove('show');
+  app.matchId = '';
+  showScreen('choiceScreen');
+}
+
+// Navigation, Follow GPS, 3D & Leave Controls
+document.getElementById('followGpsBtn').onclick = () => {
+  app.followGps = true;
+  document.getElementById('followGpsBtn').classList.add('on');
+  const me = app.players.find((p) => p.id === app.user?.id);
+  if (app.map && me) app.map.easeTo({ center: [me.pos[1], me.pos[0]], duration: 400 });
 };
-document.getElementById('pGateBtn').onclick = () => {
-  app.gate = { pos: offsetLatLng(app.center, 40, -35), ttl: 30, lastHope: false };
-  broadcastEvent({ type: 'gate_open', id: app.user.id, gate: app.gate });
-  vibrate([80, 40, 80]);
-  setToast('30s Vanguard Gate opened! Only 3/3 Vanguards can exit!');
-  drawMapEntities();
-  renderHud();
+
+document.getElementById('toggle3dBtn').onclick = () => {
+  app.is3D = !app.is3D;
+  document.getElementById('toggle3dBtn').classList.toggle('on', app.is3D);
+  if (app.map) app.map.easeTo({ pitch: app.is3D ? 54 : 0, bearing: app.is3D ? -15 : 0, duration: 450 });
 };
-document.getElementById('pFinalBtn').onclick = () => {
-  app.secLeft = Math.round(app.totalSec * 0.15);
-  app.gate = { pos: offsetLatLng(app.center, -35, 40), ttl: 30, lastHope: true };
-  broadcastEvent({ type: 'gate_open', id: app.user.id, gate: app.gate });
-  vibrate([80, 40, 80]);
-  setToast('FINAL 20% TIME! Random Gate open — ANYONE can escape!');
-  drawMapEntities();
-  renderHud();
-};
-document.getElementById('pShadeBtn').onclick = () => {
-  const me = app.players.find((p) => p.id === app.user.id);
-  if (me) {
-    me.role = me.role === 'shade' ? 'runner' : 'shade';
-    setToast(`Switched view to ${me.role.toUpperCase()}!`);
-    drawMapEntities();
-    renderHud();
-  }
-};
-document.getElementById('pEndBtn').onclick = () => triggerFinish('ESCAPED');
+
+document.getElementById('leaveGameBtn').onclick = () => document.getElementById('leaveModal').classList.add('show');
+document.getElementById('cancelLeaveBtn').onclick = () => document.getElementById('leaveModal').classList.remove('show');
+document.getElementById('confirmLeaveBtn').onclick = () => leaveCurrentRoom();
 
 document.getElementById('downloadCertBtn').onclick = () => {
   const link = document.createElement('a');
@@ -994,10 +1124,7 @@ document.getElementById('enterOwBtn').onclick = () => {
   renderHud();
 };
 
-document.getElementById('backLobbyBtn').onclick = () => {
-  document.getElementById('certModal').classList.remove('show');
-  showScreen('lobbyScreen');
-};
+document.getElementById('backLobbyBtn').onclick = () => leaveCurrentRoom();
 
 document.querySelectorAll('.lang-btn').forEach((btn) => {
   btn.onclick = () => {
@@ -1008,4 +1135,4 @@ document.querySelectorAll('.lang-btn').forEach((btn) => {
   };
 });
 
-initSupabase().then(applyTranslations);
+initBackend().then(applyTranslations);
