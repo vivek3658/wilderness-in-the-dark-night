@@ -1,0 +1,13 @@
+# Environment secrets (never commit real keys)
+.env
+.env.local
+.env.*.local
+
+# Dependencies & local caches
+node_modules/
+.vercel/
+*.db
+*.sqlite
+tmp_*.js
+.DS_Store
+Thumbs.db

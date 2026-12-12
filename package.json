@@ -1,0 +1,13 @@
+{
+  "name": "wilderness-in-the-dark-night",
+  "version": "1.0.0",
+  "description": "WILDERNESS IN THE DARK NIGHT - Real-time nighttime GPS survival, coin-heist & extraction game",
+  "type": "module",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
