@@ -93,3 +93,6 @@ create policy "Anyone can read match results"
 
 create policy "Players can insert match results"
   on public.match_results for insert to anon, authenticated with check (true);
+
+-- Force PostgREST API schema cache reload immediately
+notify pgrst, 'reload schema';
