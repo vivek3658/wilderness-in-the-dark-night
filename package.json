@@ -4,8 +4,7 @@
   "description": "WILDERNESS IN THE DARK NIGHT - Real-time nighttime GPS survival, coin-heist & extraction game",
   "type": "module",
   "scripts": {
-    "start": "node server.js",
-    "dev": "node server.js",
+    "local": "node scripts/local-server.mjs",
     "test": "node tests/verify.mjs"
   },
   "engines": {

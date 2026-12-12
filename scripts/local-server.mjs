@@ -4,9 +4,10 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(__dirname, '..');
 
 // Load .env locally if present (zero dependencies)
-const envFile = path.join(__dirname, '.env');
+const envFile = path.join(ROOT, '.env');
 if (fs.existsSync(envFile)) {
   for (const line of fs.readFileSync(envFile, 'utf8').split(/\r?\n/)) {
     const trimmed = line.trim();
@@ -46,8 +47,8 @@ const server = http.createServer((req, res) => {
   }
 
   const relPath = urlPath === '/' ? 'index.html' : urlPath.replace(/^\/+/, '');
-  const fullPath = path.resolve(__dirname, relPath);
-  if (!fullPath.startsWith(__dirname)) {
+  const fullPath = path.resolve(ROOT, relPath);
+  if (!fullPath.startsWith(ROOT)) {
     res.writeHead(403);
     res.end('Forbidden');
     return;

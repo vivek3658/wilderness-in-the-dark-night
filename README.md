@@ -22,6 +22,6 @@ Real-time nighttime GPS survival, coin-heist & extraction game for `3–20` frie
 ## Local Testing (Right Now on PC/Phone)
 
 ```bash
-node server.js
+npm run local
 ```
 Open `http://localhost:3000` in your browser. Even before connecting Supabase, you can test the **Full-Screen GBA + Real Dark Map UI**, **Avatar Upload**, **Lobby Invite Code**, **Pocket vs. Vault Coins**, **30s Exit Gates**, **Overwatch Commander**, **Final 20% Last-Hope Gates**, and **Downloadable PNG Victory Certificate**.

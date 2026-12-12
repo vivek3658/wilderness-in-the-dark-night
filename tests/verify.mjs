@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { haversineM, offsetLatLng, circleGeoJSON, isSpeedTamper } from '../game-utils.js';
 import { I18N } from '../i18n.js';
 import { playerMarkerHtml, coinMarkerHtml, vaultMarkerHtml, gateMarkerHtml } from '../sprites.js';
+import configHandler from '../api/config.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -43,13 +44,23 @@ for (const iconFile of ['icons/icon-192.png', 'icons/icon-512.png']) {
   assert.equal(buf.subarray(0, 4).toString('hex'), '89504e47', `${iconFile} must be valid PNG`);
 }
 
-// 5. Gitignore Security Check
+// 5. Gitignore Security Check & Vercel Serverless Handler Check
 const gitignore = fs.readFileSync(path.join(root, '.gitignore'), 'utf8');
 assert.ok(gitignore.includes('.env'), '.gitignore must exclude .env');
+assert.equal(fs.existsSync(path.join(root, 'server.js')), false, 'Root server.js must not exist for Vercel static routing');
+
+let mockStatus = 0;
+let mockBody = '';
+configHandler({}, {
+  writeHead(s) { mockStatus = s; },
+  end(b) { mockBody = b; }
+});
+assert.equal(mockStatus, 200);
+assert.ok(JSON.parse(mockBody).supabaseUrl !== undefined);
 
 // 6. Live Server HTTP Integration Check
 const testPort = 3456;
-const srv = spawn('node', ['server.js'], {
+const srv = spawn('node', ['scripts/local-server.mjs'], {
   cwd: root,
   env: { ...process.env, PORT: String(testPort) },
   stdio: ['ignore', 'pipe', 'pipe']
