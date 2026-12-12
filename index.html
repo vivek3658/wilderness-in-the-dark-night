@@ -2,7 +2,15 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#0c0e13" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Wilderness" />
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png" />
+  <link rel="apple-touch-icon" href="/icons/icon-192.png" />
   <title>WILDERNESS IN THE DARK NIGHT</title>
   <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" />
   <link rel="stylesheet" href="styles.css" />
@@ -15,6 +23,7 @@
   <section class="screen start-bg active" id="authScreen">
     <div class="start-topbar">
       <div class="pill-tag">3D NIGHT GPS</div>
+      <button class="install-pill" id="installBtn">⬇ Install App</button>
       <div class="lang-row">
         <button class="lang-btn active" data-lang="en">EN</button>
         <button class="lang-btn" data-lang="hi">हिं</button>
@@ -108,7 +117,7 @@
   <section class="screen" id="gameScreen">
     <div class="game-layout">
       <div class="map-viewport">
-        <div id="map"></div>
+        <div id="map" class="map-twilight"></div>
         <div class="stealth-veil" id="stealthVeil"></div>
         <div class="mist-border" id="mistBorder"></div>
 

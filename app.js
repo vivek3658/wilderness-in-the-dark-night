@@ -2,37 +2,25 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { I18N } from './i18n.js';
 import { playerMarkerHtml, coinMarkerHtml, vaultMarkerHtml, gateMarkerHtml } from './sprites.js';
 import { renderCertificateCanvas } from './certificate.js';
+import { haversineM, offsetLatLng, circleGeoJSON, isSpeedTamper } from './game-utils.js';
 
 const CFG = window.APP_CONFIG || {};
 const GAME_NAME = CFG.GAME_NAME || 'WILDERNESS IN THE DARK NIGHT';
+const PROFILE_CACHE_KEY = 'wilderness_profile_v1';
 
 document.title = GAME_NAME;
 document.getElementById('brandHeader').textContent = GAME_NAME;
 document.getElementById('lobbyGameName').textContent = GAME_NAME;
 
-// OpenStreetMap Dark Raster Fallback Style (100% keyless, zero watermarks)
-const OSM_DARK_STYLE = {
+// Keyless OpenStreetMap raster style paired with .map-twilight CSS filter for crisp, bright slate streets
+const OSM_LIGHT_STYLE = {
   version: 8,
   sources: {
-    osm: {
-      type: 'raster',
-      tiles: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'],
-      tileSize: 256
-    }
+    osm: { type: 'raster', tiles: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'], tileSize: 256 }
   },
   layers: [
-    { id: 'bg', type: 'background', paint: { 'background-color': '#0c0e13' } },
-    {
-      id: 'osm-dark',
-      type: 'raster',
-      source: 'osm',
-      paint: {
-        'raster-saturation': -0.85,
-        'raster-brightness-min': 0.0,
-        'raster-brightness-max': 0.28,
-        'raster-contrast': 0.45
-      }
-    }
+    { id: 'bg', type: 'background', paint: { 'background-color': '#e8ecf2' } },
+    { id: 'osm-tiles', type: 'raster', source: 'osm' }
   ]
 };
 
@@ -42,6 +30,7 @@ const app = {
   onlineMode: false,
   channel: null,
   user: { id: 'local-1', name: 'Aarav', email: '', avatarDataUrl: '' },
+  roster: [],
   roomCode: 'NIGHT-404',
   terrain: 'ground',
   durationMins: 60,
@@ -53,10 +42,11 @@ const app = {
   is3D: true,
   tamperFlag: false,
   lastGps: null,
+  lastBroadcastAt: 0,
   sonarCd: 0,
-  center: [23.0225, 72.5714], // [lat, lng]
+  center: [23.0225, 72.5714],
   map: null,
-  mapLoaded: false,
+  mapFallbackApplied: false,
   markers: [],
   players: [],
   coins: [],
@@ -64,10 +54,33 @@ const app = {
   gate: null,
   owPing: null,
   watchId: null,
-  tickHandle: null
+  tickHandle: null,
+  wakeLock: null,
+  deferredInstallPrompt: null
 };
 
 const T = (k) => (I18N[app.lang]?.[k] || I18N.en[k] || k);
+
+// PWA Installability & Service Worker Registration
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js').catch(() => {});
+  });
+}
+
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault();
+  app.deferredInstallPrompt = e;
+  document.getElementById('installBtn').classList.add('show');
+});
+
+document.getElementById('installBtn').onclick = async () => {
+  if (!app.deferredInstallPrompt) return;
+  app.deferredInstallPrompt.prompt();
+  await app.deferredInstallPrompt.userChoice;
+  app.deferredInstallPrompt = null;
+  document.getElementById('installBtn').classList.remove('show');
+};
 
 function applyTranslations() {
   document.querySelectorAll('[data-t]').forEach((el) => {
@@ -85,40 +98,50 @@ function vibrate(pattern = 60) {
   if (navigator.vibrate) navigator.vibrate(pattern);
 }
 
-function haversineM(a, b) {
-  const R = 6371000;
-  const dLat = ((b[0] - a[0]) * Math.PI) / 180;
-  const dLon = ((b[1] - a[1]) * Math.PI) / 180;
-  const lat1 = (a[0] * Math.PI) / 180;
-  const lat2 = (b[0] * Math.PI) / 180;
-  const h = Math.sin(dLat / 2) ** 2 + Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLon / 2) ** 2;
-  return 2 * R * Math.asin(Math.sqrt(h));
-}
-
-function offsetLatLng(base, dxM, dyM) {
-  const dLat = dyM / 111111;
-  const dLng = dxM / (111111 * Math.cos((base[0] * Math.PI) / 180));
-  return [base[0] + dLat, base[1] + dLng];
-}
-
-function circleGeoJSON(centerLatLng, radiusM) {
-  const pts = [];
-  for (let i = 0; i <= 48; i++) {
-    const ang = (i / 48) * Math.PI * 2;
-    const p = offsetLatLng(centerLatLng, Math.cos(ang) * radiusM, Math.sin(ang) * radiusM);
-    pts.push([p[1], p[0]]);
-  }
-  return {
-    type: 'FeatureCollection',
-    features: [{ type: 'Feature', geometry: { type: 'LineString', coordinates: pts } }]
-  };
+async function requestWakeLock() {
+  try {
+    if ('wakeLock' in navigator && !app.wakeLock) {
+      app.wakeLock = await navigator.wakeLock.request('screen');
+    }
+  } catch { /* Wake lock optional */ }
 }
 
 function setToast(msg) {
   document.getElementById('toastText').textContent = msg;
 }
 
+function loadCachedProfile() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(PROFILE_CACHE_KEY) || 'null');
+    if (saved) {
+      if (saved.name) {
+        app.user.name = saved.name;
+        document.getElementById('authName').value = saved.name;
+      }
+      if (saved.email) {
+        app.user.email = saved.email;
+        document.getElementById('authEmail').value = saved.email;
+      }
+      if (saved.avatarDataUrl) {
+        app.user.avatarDataUrl = saved.avatarDataUrl;
+        document.getElementById('avatarPreview').innerHTML = `<img src="${saved.avatarDataUrl}" alt="Avatar" />`;
+      }
+    }
+  } catch { /* ignore storage errors */ }
+}
+
+function saveCachedProfile() {
+  try {
+    localStorage.setItem(PROFILE_CACHE_KEY, JSON.stringify({
+      name: app.user.name,
+      email: app.user.email,
+      avatarDataUrl: app.user.avatarDataUrl
+    }));
+  } catch { /* ignore quota */ }
+}
+
 async function initSupabase() {
+  loadCachedProfile();
   let url = CFG.SUPABASE_URL || '';
   let key = CFG.SUPABASE_ANON_KEY || '';
   try {
@@ -128,7 +151,7 @@ async function initSupabase() {
       url = data.supabaseUrl || url;
       key = data.supabaseAnonKey || key;
     }
-  } catch { /* Silent local mode */ }
+  } catch { /* Silent local fallback */ }
   if (url && key) app.supabase = createClient(url, key);
 }
 
@@ -139,12 +162,12 @@ function resizeImageToDataUrl(file) {
       const img = new Image();
       img.onload = () => {
         const c = document.createElement('canvas');
-        c.width = 256;
-        c.height = 256;
+        c.width = 192;
+        c.height = 192;
         const ctx = c.getContext('2d');
         const min = Math.min(img.width, img.height);
-        ctx.drawImage(img, (img.width - min) / 2, (img.height - min) / 2, min, min, 0, 0, 256, 256);
-        resolve(c.toDataURL('image/jpeg', 0.82));
+        ctx.drawImage(img, (img.width - min) / 2, (img.height - min) / 2, min, min, 0, 0, 192, 192);
+        resolve(c.toDataURL('image/jpeg', 0.78));
       };
       img.src = reader.result;
     };
@@ -157,6 +180,7 @@ document.getElementById('avatarInput').addEventListener('change', async (e) => {
   if (!file) return;
   app.user.avatarDataUrl = await resizeImageToDataUrl(file);
   document.getElementById('avatarPreview').innerHTML = `<img src="${app.user.avatarDataUrl}" alt="Avatar" />`;
+  saveCachedProfile();
 });
 
 document.getElementById('loginBtn').onclick = async () => {
@@ -167,6 +191,7 @@ document.getElementById('loginBtn').onclick = async () => {
 
   app.user.name = name;
   app.user.email = email;
+  saveCachedProfile();
 
   if (!app.supabase) {
     app.onlineMode = false;
@@ -196,6 +221,7 @@ document.getElementById('loginBtn').onclick = async () => {
       await app.supabase.storage.from('avatars').upload(filePath, blob, { upsert: true });
       avatarUrl = app.supabase.storage.from('avatars').getPublicUrl(filePath)?.data?.publicUrl || '';
     }
+    // Single DB write on login (zero DB calls during live match!)
     await app.supabase.from('profiles').upsert({ id: app.user.id, name, email, avatar_url: avatarUrl });
     app.onlineMode = true;
     status.textContent = '';
@@ -205,6 +231,7 @@ document.getElementById('loginBtn').onclick = async () => {
 
 document.getElementById('practiceBtn').onclick = () => {
   app.user.name = document.getElementById('authName').value.trim() || 'Aarav';
+  saveCachedProfile();
   app.onlineMode = false;
   enterLobby();
 };
@@ -225,6 +252,7 @@ function setupRosterAndChannel() {
     { id: 'bot-4', name: 'Dev', avatar: '' },
     { id: 'bot-5', name: 'Meera', avatar: '' }
   ];
+  app.roster = bots;
   renderRoster(app.onlineMode ? [{ id: app.user.id, name: app.user.name, avatar: app.user.avatarDataUrl }] : bots);
 
   if (app.onlineMode && app.supabase) {
@@ -235,7 +263,10 @@ function setupRosterAndChannel() {
         const list = Object.values(app.channel.presenceState()).flat().map((p) => ({
           id: p.id, name: p.name, avatar: p.avatar || ''
         }));
-        if (list.length) renderRoster(list);
+        if (list.length) {
+          app.roster = list;
+          renderRoster(list);
+        }
       })
       .on('broadcast', { event: 'game_event' }, ({ payload }) => handleRemoteEvent(payload))
       .subscribe(async (st) => {
@@ -308,11 +339,12 @@ document.getElementById('toggle3dBtn').onclick = () => {
 
 document.getElementById('startMatchBtn').onclick = () => {
   app.roomCode = document.getElementById('roomCodeInput').value.trim().toUpperCase() || 'NIGHT-404';
-  startMatch();
+  startMatch(true);
 };
 
-function startMatch() {
+function startMatch(isHostTrigger = false) {
   showScreen('gameScreen');
+  requestWakeLock();
   const hudAv = document.getElementById('hudAvatar');
   hudAv.innerHTML = app.user.avatarDataUrl
     ? `<img src="${app.user.avatarDataUrl}" alt="Me" />`
@@ -326,28 +358,36 @@ function startMatch() {
   app.gate = null;
   app.owPing = null;
 
+  const startWithCenter = (centerCoords) => {
+    app.center = centerCoords;
+    initMapAndEntities(isHostTrigger);
+  };
+
   if (navigator.geolocation) {
     navigator.geolocation.getCurrentPosition(
-      (pos) => { app.center = [pos.coords.latitude, pos.coords.longitude]; initMapAndEntities(); },
-      () => initMapAndEntities(),
+      (pos) => startWithCenter([pos.coords.latitude, pos.coords.longitude]),
+      () => startWithCenter(app.center),
       { enableHighAccuracy: true, timeout: 3000 }
     );
   } else {
-    initMapAndEntities();
+    startWithCenter(app.center);
   }
 }
 
 function setupVectorLayers() {
   if (!app.map || !app.map.isStyleLoaded()) return;
 
+  // Color #4e0fd9 renders as Electric Volt-Lime (#b5ef28) through .map-twilight CSS filter
+  const lineCol = '#4e0fd9';
   const radius = app.terrain === 'ground' ? 220 : 280;
+
   if (!app.map.getSource('boundary-src')) {
     app.map.addSource('boundary-src', { type: 'geojson', data: circleGeoJSON(app.center, radius) });
     app.map.addLayer({
       id: 'boundary-line',
       type: 'line',
       source: 'boundary-src',
-      paint: { 'line-color': '#c6ff33', 'line-width': 2.5, 'line-dasharray': [3, 3], 'line-opacity': 0.65 }
+      paint: { 'line-color': lineCol, 'line-width': 2.5, 'line-dasharray': [3, 3], 'line-opacity': 0.7 }
     });
   } else {
     app.map.getSource('boundary-src').setData(circleGeoJSON(app.center, radius));
@@ -359,16 +399,16 @@ function setupVectorLayers() {
       id: 'route-line',
       type: 'line',
       source: 'route-src',
-      paint: { 'line-color': '#c6ff33', 'line-width': 3.5, 'line-dasharray': [2, 2], 'line-opacity': 0.9 }
+      paint: { 'line-color': lineCol, 'line-width': 3.5, 'line-dasharray': [2, 2], 'line-opacity': 0.95 }
     });
   }
 }
 
-function initMapAndEntities() {
+function initMapAndEntities(broadcastStart = false) {
   if (!app.map) {
     app.map = new maplibregl.Map({
       container: 'map',
-      style: 'https://tiles.openfreemap.org/styles/dark',
+      style: 'https://tiles.openfreemap.org/styles/liberty',
       center: [app.center[1], app.center[0]],
       zoom: 17.2,
       pitch: app.is3D ? 54 : 0,
@@ -377,15 +417,13 @@ function initMapAndEntities() {
     });
 
     app.map.on('error', () => {
-      // Seamless fallback to keyless OpenStreetMap dark raster if OpenFreeMap fails
-      if (!app.mapLoaded) {
-        app.mapLoaded = true;
-        app.map.setStyle(OSM_DARK_STYLE);
+      if (!app.mapFallbackApplied) {
+        app.mapFallbackApplied = true;
+        app.map.setStyle(OSM_LIGHT_STYLE);
       }
     });
 
     app.map.on('style.load', () => {
-      app.mapLoaded = true;
       setupVectorLayers();
     });
 
@@ -407,26 +445,55 @@ function initMapAndEntities() {
     setupVectorLayers();
   }
 
-  app.vaults = [
-    { id: 'A', pos: offsetLatLng(app.center, -90, 50) },
-    { id: 'B', pos: offsetLatLng(app.center, 90, -50) }
-  ];
+  if (app.onlineMode && app.roster.length > 1) {
+    const shadeIdx = Math.floor(Math.random() * app.roster.length);
+    app.vaults = [
+      { id: 'A', pos: offsetLatLng(app.center, -95, 55) },
+      { id: 'B', pos: offsetLatLng(app.center, 95, -55) }
+    ];
+    app.coins = [
+      { id: 1, pos: offsetLatLng(app.center, 45, 65) },
+      { id: 2, pos: offsetLatLng(app.center, -58, -55) }
+    ];
+    app.players = app.roster.map((r, idx) => ({
+      id: r.id,
+      name: r.name,
+      role: idx === shadeIdx ? 'shade' : 'runner',
+      pos: offsetLatLng(app.center, (idx - 1) * 18, (idx % 2 === 0 ? 12 : -12)),
+      pocket: 0,
+      vaulted: 0,
+      lightOn: true
+    }));
 
-  app.coins = [
-    { id: 1, pos: offsetLatLng(app.center, 42, 65) },
-    { id: 2, pos: offsetLatLng(app.center, -58, -55) }
-  ];
-
-  app.players = [
-    {
-      id: app.user.id, name: app.user.name, role: 'runner',
-      pos: [...app.center], pocket: 0, vaulted: 0, lightOn: true
-    },
-    { id: 'bot-2', name: 'Riya', role: 'runner', pos: offsetLatLng(app.center, 34, 28), pocket: 1, vaulted: 1, lightOn: true },
-    { id: 'bot-3', name: 'Kabir', role: 'runner', pos: offsetLatLng(app.center, -46, 22), pocket: 0, vaulted: 2, lightOn: false },
-    { id: 'bot-4', name: 'Dev', role: 'runner', pos: offsetLatLng(app.center, 66, -38), pocket: 1, vaulted: 0, lightOn: true },
-    { id: 'bot-5', name: 'Meera', role: 'shade', pos: offsetLatLng(app.center, -80, -76), pocket: 0, vaulted: 0, lightOn: true }
-  ];
+    if (broadcastStart) {
+      broadcastEvent({
+        type: 'match_start',
+        id: app.user.id,
+        center: app.center,
+        terrain: app.terrain,
+        durationMins: app.durationMins,
+        vaults: app.vaults,
+        coins: app.coins,
+        players: app.players
+      });
+    }
+  } else {
+    app.vaults = [
+      { id: 'A', pos: offsetLatLng(app.center, -90, 50) },
+      { id: 'B', pos: offsetLatLng(app.center, 90, -50) }
+    ];
+    app.coins = [
+      { id: 1, pos: offsetLatLng(app.center, 42, 65) },
+      { id: 2, pos: offsetLatLng(app.center, -58, -55) }
+    ];
+    app.players = [
+      { id: app.user.id, name: app.user.name, role: 'runner', pos: [...app.center], pocket: 0, vaulted: 0, lightOn: true },
+      { id: 'bot-2', name: 'Riya', role: 'runner', pos: offsetLatLng(app.center, 34, 28), pocket: 1, vaulted: 1, lightOn: true },
+      { id: 'bot-3', name: 'Kabir', role: 'runner', pos: offsetLatLng(app.center, -46, 22), pocket: 0, vaulted: 2, lightOn: false },
+      { id: 'bot-4', name: 'Dev', role: 'runner', pos: offsetLatLng(app.center, 66, -38), pocket: 1, vaulted: 0, lightOn: true },
+      { id: 'bot-5', name: 'Meera', role: 'shade', pos: offsetLatLng(app.center, -80, -76), pocket: 0, vaulted: 0, lightOn: true }
+    ];
+  }
 
   startLiveGpsWatch();
   if (app.tickHandle) clearInterval(app.tickHandle);
@@ -439,7 +506,15 @@ function startLiveGpsWatch() {
   if (app.watchId && navigator.geolocation) navigator.geolocation.clearWatch(app.watchId);
   if (!navigator.geolocation) return;
   app.watchId = navigator.geolocation.watchPosition(
-    (pos) => { if (app.onlineMode) moveMeTo([pos.coords.latitude, pos.coords.longitude]); },
+    (pos) => {
+      if (!app.onlineMode) return;
+      const next = [pos.coords.latitude, pos.coords.longitude];
+      const now = Date.now();
+      const moved = app.lastGps ? haversineM(app.lastGps.pos, next) : 99;
+      if (moved >= 2 || now - app.lastBroadcastAt >= 1500) {
+        moveMeTo(next);
+      }
+    },
     () => {},
     { enableHighAccuracy: true, maximumAge: 1000 }
   );
@@ -450,27 +525,27 @@ function moveMeTo(newPos) {
   if (!me || me.role === 'overwatch' || me.role === 'captured') return;
 
   const now = Date.now();
-  if (app.lastGps && app.onlineMode) {
-    const dt = (now - app.lastGps.ts) / 1000;
-    if (dt > 0.5 && haversineM(app.lastGps.pos, newPos) / dt > 14) {
-      app.tamperFlag = true;
-      setToast('Speed anomaly detected — actions paused briefly.');
-    }
+  if (app.onlineMode && app.lastGps && isSpeedTamper(app.lastGps.pos, app.lastGps.ts, newPos, now, 14)) {
+    app.tamperFlag = true;
+    vibrate([120, 60, 120]);
+    setToast('Speed anomaly detected — actions paused briefly.');
   }
   app.lastGps = { pos: newPos, ts: now };
   me.pos = newPos;
 
   const limit = app.terrain === 'ground' ? 220 : 280;
-  document.getElementById('mistBorder').classList.toggle('warn', haversineM(app.center, newPos) > limit);
+  const out = haversineM(app.center, newPos) > limit;
+  document.getElementById('mistBorder').classList.toggle('warn', out);
+  if (out) vibrate([160, 80, 160]);
 
   if (me.role !== 'shade') {
     const cIdx = app.coins.findIndex((c) => haversineM(me.pos, c.pos) <= (CFG.PICKUP_RADIUS_M || 14));
     if (cIdx !== -1) {
-      app.coins.splice(cIdx, 1);
+      const taken = app.coins.splice(cIdx, 1)[0];
       me.pocket++;
-      vibrate(80);
+      vibrate([60, 40, 60]);
       setToast(`Grabbed Coin! Pocket = ${me.pocket} — Sprint to Vault A or B!`);
-      broadcastEvent({ type: 'coin_taken', id: app.user.id });
+      broadcastEvent({ type: 'coin_taken', id: app.user.id, coinId: taken.id });
     }
   }
 
@@ -481,20 +556,66 @@ function moveMeTo(newPos) {
     }
   }
 
-  broadcastEvent({ type: 'pos', id: app.user.id, pos: me.pos, pocket: me.pocket, lightOn: me.lightOn, role: me.role });
+  if (now - app.lastBroadcastAt >= 1200 || !app.onlineMode) {
+    app.lastBroadcastAt = now;
+    broadcastEvent({ type: 'pos', id: app.user.id, pos: me.pos, pocket: me.pocket, lightOn: me.lightOn, role: me.role });
+  }
   drawMapEntities();
   renderHud();
 }
 
 function broadcastEvent(payload) {
-  if (app.onlineMode && app.channel) app.channel.send({ type: 'broadcast', event: 'game_event', payload });
+  if (app.onlineMode && app.channel) {
+    app.channel.send({ type: 'broadcast', event: 'game_event', payload });
+  }
 }
 
 function handleRemoteEvent(payload) {
   if (!payload || payload.id === app.user.id) return;
-  if (payload.type === 'pos') {
+  if (payload.type === 'match_start') {
+    app.center = payload.center;
+    app.terrain = payload.terrain;
+    app.durationMins = payload.durationMins;
+    app.vaults = payload.vaults;
+    app.coins = payload.coins;
+    app.players = payload.players;
+    showScreen('gameScreen');
+    requestWakeLock();
+    initMapAndEntities(false);
+  } else if (payload.type === 'pos') {
     const t = app.players.find((p) => p.id === payload.id);
-    if (t) { Object.assign(t, { pos: payload.pos, pocket: payload.pocket, lightOn: payload.lightOn, role: payload.role }); drawMapEntities(); }
+    if (t) {
+      Object.assign(t, { pos: payload.pos, pocket: payload.pocket, lightOn: payload.lightOn, role: payload.role });
+      drawMapEntities();
+    }
+  } else if (payload.type === 'coin_taken') {
+    app.coins = app.coins.filter((c) => c.id !== payload.coinId);
+    drawMapEntities();
+  } else if (payload.type === 'coin_spawn') {
+    app.coins.push(payload.coin);
+    vibrate(40);
+    setToast('2-MIN COIN DROPPED! Grab it before rivals!');
+    drawMapEntities();
+  } else if (payload.type === 'steal') {
+    if (payload.victimId === app.user.id) {
+      const me = app.players.find((p) => p.id === app.user.id);
+      if (me && me.pocket > 0) me.pocket--;
+      vibrate([120, 50, 120]);
+      setToast('A RIVAL STOLE YOUR COIN! Chase them down!');
+      renderHud();
+    }
+  } else if (payload.type === 'capture') {
+    if (payload.victimId === app.user.id) {
+      const me = app.players.find((p) => p.id === app.user.id);
+      if (me) { me.pocket = 0; me.role = 'captured'; }
+      vibrate([150, 60, 150, 60, 200]);
+      triggerFinish('CAPTURED');
+    }
+  } else if (payload.type === 'gate_open') {
+    app.gate = payload.gate;
+    vibrate([80, 40, 80]);
+    drawMapEntities();
+    renderHud();
   } else if (payload.type === 'ow_msg') {
     vibrate(50);
     setToast(`OVERWATCH: ${payload.msg}`);
@@ -521,6 +642,17 @@ function gameTick() {
     if (app.owPing.ttl <= 0) app.owPing = null;
   }
 
+  // Heartbeat haptic proximity alert when Shade approaches
+  const me = app.players.find((p) => p.id === app.user.id);
+  if (me && me.role !== 'shade' && me.role !== 'overwatch' && me.role !== 'captured') {
+    const shade = app.players.find((p) => p.role === 'shade');
+    if (shade) {
+      const sd = haversineM(me.pos, shade.pos);
+      if (sd < 15) vibrate([65, 55, 65]);
+      else if (sd < 28 && app.secLeft % 2 === 0) vibrate(45);
+    }
+  }
+
   if (!app.onlineMode) {
     for (const p of app.players) {
       if (p.id === app.user.id || p.role === 'captured' || p.role === 'overwatch') continue;
@@ -532,7 +664,9 @@ function gameTick() {
 }
 
 function spawnRandomCoin() {
-  app.coins.push({ id: Date.now(), pos: offsetLatLng(app.center, (Math.random() - 0.5) * 210, (Math.random() - 0.5) * 210) });
+  const coin = { id: Date.now(), pos: offsetLatLng(app.center, (Math.random() - 0.5) * 210, (Math.random() - 0.5) * 210) };
+  app.coins.push(coin);
+  broadcastEvent({ type: 'coin_spawn', id: app.user.id, coin });
   vibrate(40);
   setToast('2-MIN COIN DROPPED! Grab it before rivals!');
 }
@@ -584,7 +718,6 @@ function drawMapEntities() {
 
   document.getElementById('stealthVeil').classList.toggle('on', hiddenDark);
 
-  // Dashed Volt Route Line to Nearest Objective
   const nearest = getNearestTarget(me);
   if (app.map.getSource('route-src')) {
     const features = (!hiddenDark && me && nearest)
@@ -633,10 +766,6 @@ function renderHud() {
   document.getElementById('pocketVal').textContent = `${me.pocket} 🪙`;
   document.getElementById('vaultVal').textContent = `${me.vaulted}/3`;
 
-  const roleEl = document.getElementById('roleVal');
-  roleEl.textContent = T(me.role);
-  roleEl.style.color = me.role === 'shade' ? 'var(--crimson)' : 'var(--volt)';
-
   const nearest = getNearestTarget(me);
   document.getElementById('nearestDist').innerHTML = nearest ? `${Math.round(nearest.dist)} <small>m</small>` : `-- <small>m</small>`;
   document.getElementById('nearestLabel').innerHTML = `${nearest ? nearest.label : 'Scanning'} · <span id="roleVal" style="color:${me.role === 'shade' ? 'var(--crimson)' : 'var(--volt)'}; font-weight:800;">${T(me.role)}</span>`;
@@ -653,7 +782,6 @@ function renderHud() {
     document.getElementById('gateClock').textContent = `${app.gate.ttl}s`;
   }
 
-  // 3 Chunky Bottom Tiles (Always Docked!)
   const dock = document.getElementById('actionDock');
   const nearOther = app.players.find((p) => p.id !== me.id && p.role !== 'captured' && p.role !== 'overwatch' && haversineM(me.pos, p.pos) <= (CFG.STEAL_RADIUS_M || 15));
 
@@ -692,6 +820,7 @@ function renderHud() {
       }
       nearOther.pocket = 0;
       nearOther.role = 'captured';
+      broadcastEvent({ type: 'capture', id: app.user.id, victimId: nearOther.id });
       vibrate([80, 40, 80]);
       setToast(`Captured ${nearOther.name}! Pocket coins dropped!`);
       drawMapEntities();
@@ -734,6 +863,7 @@ function renderHud() {
     document.getElementById('lightBtn').onclick = () => {
       app.lightOn = !app.lightOn;
       me.lightOn = app.lightOn;
+      broadcastEvent({ type: 'pos', id: app.user.id, pos: me.pos, pocket: me.pocket, lightOn: me.lightOn, role: me.role });
       drawMapEntities();
       renderHud();
     };
@@ -741,7 +871,8 @@ function renderHud() {
       if (!canSteal) return;
       nearOther.pocket--;
       me.pocket++;
-      vibrate(80);
+      broadcastEvent({ type: 'steal', id: app.user.id, victimId: nearOther.id });
+      vibrate([80, 40, 80]);
       setToast(`Stole 1 Coin from ${nearOther.name}! Sprint to a Vault!`);
       drawMapEntities();
       renderHud();
@@ -757,6 +888,7 @@ function renderHud() {
       } else {
         setToast(`Deposited safely! Pocket = 0. Vault: ${me.vaulted}/3`);
       }
+      broadcastEvent({ type: 'pos', id: app.user.id, pos: me.pos, pocket: me.pocket, lightOn: me.lightOn, role: me.role });
       drawMapEntities();
       renderHud();
     };
@@ -781,6 +913,7 @@ async function triggerFinish(outcome) {
     shadeName: shade?.name || 'Meera'
   });
 
+  // Single end-of-match DB write
   if (app.onlineMode && app.supabase && app.user.id) {
     await app.supabase.from('match_results').insert({
       room_code: app.roomCode,
@@ -807,6 +940,8 @@ document.getElementById('pNearBtn').onclick = () => {
 };
 document.getElementById('pGateBtn').onclick = () => {
   app.gate = { pos: offsetLatLng(app.center, 40, -35), ttl: 30, lastHope: false };
+  broadcastEvent({ type: 'gate_open', id: app.user.id, gate: app.gate });
+  vibrate([80, 40, 80]);
   setToast('30s Vanguard Gate opened! Only 3/3 Vanguards can exit!');
   drawMapEntities();
   renderHud();
@@ -814,6 +949,8 @@ document.getElementById('pGateBtn').onclick = () => {
 document.getElementById('pFinalBtn').onclick = () => {
   app.secLeft = Math.round(app.totalSec * 0.15);
   app.gate = { pos: offsetLatLng(app.center, -35, 40), ttl: 30, lastHope: true };
+  broadcastEvent({ type: 'gate_open', id: app.user.id, gate: app.gate });
+  vibrate([80, 40, 80]);
   setToast('FINAL 20% TIME! Random Gate open — ANYONE can escape!');
   drawMapEntities();
   renderHud();
