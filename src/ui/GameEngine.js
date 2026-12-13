@@ -253,7 +253,7 @@ export function retryGpsNow() {
   );
 }
 
-function startLobbyGpsPrecheck() {
+function startLobbyGpsPrecheck(highAccuracy = true) {
   if (store.lobbyWatchId && navigator.geolocation) {
     navigator.geolocation.clearWatch(store.lobbyWatchId);
     store.lobbyWatchId = null;
@@ -284,11 +284,17 @@ function startLobbyGpsPrecheck() {
       notifyStore();
     },
     (err) => {
+      // Only treat explicit Permission Denied (1) or Position Unavailable (2) as GPS OFF;
+      // Code 3 (TIMEOUT) just means slow lock indoors/laptop — drop silently to coarse GPS instead of kicking!
+      if (err?.code === 3) {
+        if (highAccuracy) startLobbyGpsPrecheck(false);
+        return;
+      }
       gpsWatchdog.reportLost(Date.now(), err?.code === 1 ? 'Location permission denied' : 'Location is OFF');
       store.gpsWatchdogState = gpsWatchdog.evaluate(Date.now());
       notifyStore();
     },
-    { enableHighAccuracy: true, maximumAge: 0, timeout: 8000 }
+    { enableHighAccuracy: highAccuracy, maximumAge: 15000, timeout: 15000 }
   );
 }
 
@@ -338,9 +344,6 @@ function connectLobbyChannel(code) {
       }
       prevRosterIds = nextIds;
 
-      if (!store.isHost && prevRosterIds.size > 1) {
-        broadcastGameEvent({ type: 'lobby_sync_req', id: myMatchId() });
-      }
       notifyStore();
     },
     onSubscribed() {
@@ -368,8 +371,13 @@ function connectLobbyChannel(code) {
 }
 
 export function joinLobbyRoom(code, isRefreshRestore = false) {
+  if (!store.user) {
+    setScreen('authScreen');
+    return;
+  }
   store.roomCode = code;
   if (!isRefreshRestore) store.lobbyChat = [];
+  store.roster = [buildPresencePayload()];
 
   saveActiveRoomCookie({
     roomCode: code, isHost: store.isHost, screen: 'lobbyScreen',
@@ -377,7 +385,7 @@ export function joinLobbyRoom(code, isRefreshRestore = false) {
   });
 
   setScreen('lobbyScreen');
-  startLobbyGpsPrecheck();
+  startLobbyGpsPrecheck(true);
   startGpsWatchdogLoop();
   connectLobbyChannel(code);
 
@@ -533,14 +541,8 @@ export function startMatchByHost(onError) {
     broadcastGameEvent(payload);
   };
 
-  if (store.myGps.pos && store.myGps.accuracy <= 60) launch(store.myGps.pos);
-  else if (navigator.geolocation) {
-    navigator.geolocation.getCurrentPosition(
-      (pos) => launch([pos.coords.latitude, pos.coords.longitude]),
-      () => launch(store.center),
-      { enableHighAccuracy: true, timeout: 3000 }
-    );
-  } else launch(store.center);
+  // Instant 0ms match launch — never freeze waiting on cold-start GPS
+  launch(store.myGps.pos || store.center);
 }
 
 function persistMatchToCookies() {
@@ -1762,7 +1764,12 @@ export function bootApplication() {
   applyThemeToDocument(store.uiPrefs);
 
   const restoredUser = loadAuthSession();
-  if (restoredUser) store.user = restoredUser;
+  if (restoredUser) {
+    store.user = restoredUser;
+    enterHubOrRestore();
+  } else {
+    notifyStore();
+  }
 
   window.addEventListener('beforeinstallprompt', (e) => {
     e.preventDefault();
@@ -1774,8 +1781,10 @@ export function bootApplication() {
     navigator.serviceWorker.register('/sw.js').catch(() => {});
   }
 
-  initBackendClient().then(() => {
-    if (store.user) enterHubOrRestore();
-    else notifyStore();
+  initBackendClient().then((mode) => {
+    // If we optimistically joined a room before config finished loading, upgrade to Fastify-WS or Supabase channel cleanly
+    if (store.roomCode && store.user && store.channel && store.channel.type === 'local' && mode !== 'local') {
+      connectLobbyChannel(store.roomCode);
+    }
   });
 }

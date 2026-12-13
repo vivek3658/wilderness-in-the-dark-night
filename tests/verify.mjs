@@ -67,6 +67,9 @@ import { I18N } from '../src/i18n/translations.js';
 import { playerMarkerHtml, coinMarkerHtml, lootCrateHtml, vaultMarkerHtml, gateMarkerHtml, designatedSpotHtml } from '../src/components/sprites.js';
 import configHandler from '../api/config.js';
 import adminHandler from '../api/admin.js';
+import roomHandler from '../api/room.js';
+import { RoomStore } from '../src/server/roomStore.js';
+import WebSocket from 'ws';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -433,7 +436,103 @@ try {
     assert.equal(res.status, 200, `GET ${route} failed with ${res.status}`);
     assert.ok((res.headers.get('content-type') || '').includes(expectedMime));
   }
-  console.log('ALL COTE GRID, MASTERMIND, INBUILT REACT UI & SINGLE-SERVER TESTS PASSED.');
+  console.log('Checking RoomStore & Fastify+WebSocket Multiplayer APIs...');
+  const rs = new RoomStore();
+  const hugeAvatar = 'data:image/jpeg;base64,' + 'A'.repeat(2000);
+  const j1 = rs.join({
+    roomCode: 'COTE-777X',
+    player: { id: 'u1', clientId: 'tab-a', name: 'Host', avatar: hugeAvatar, isHost: true },
+    isHost: true,
+    settings: { gameMode: 'cote_y3v3', minPlayers: 6 }
+  });
+  assert.equal(j1.roster.length, 1);
+  assert.equal(j1.roster[0].avatar, '', 'Oversized base64 avatar must be stripped from realtime roster');
+
+  const j2 = rs.join({
+    roomCode: 'COTE-777X',
+    player: { id: 'u1', clientId: 'tab-b', name: 'Phone', isHost: false },
+    isHost: false
+  });
+  assert.equal(j2.roster.length, 2, 'Two devices with same user account must both appear in roster');
+
+  const syncEv = rs.sync({
+    roomCode: 'COTE-777X',
+    clientId: 'tab-a',
+    event: { type: 'lobby_chat', senderClientId: 'tab-a', msg: { id: 'm1', text: 'Go!' } },
+    sinceSeq: 0
+  });
+  assert.equal(syncEv.seq, 1);
+  const pollB = rs.sync({ roomCode: 'COTE-777X', clientId: 'tab-b', sinceSeq: 0 });
+  assert.equal(pollB.events.length, 1);
+  assert.equal(pollB.events[0].type, 'lobby_chat');
+
+  const afterLeave = rs.leave({ roomCode: 'COTE-777X', clientId: 'tab-a' });
+  assert.equal(afterLeave.roster.length, 1);
+  assert.equal(afterLeave.roster[0].isHost, true, 'Host role must promote automatically when host leaves');
+
+  // Test Fastify HTTP + WebSocket multiplayer sync against live spawned server
+  const healthRes = await fetch(`http://localhost:${testPort}/api/health`);
+  assert.equal(healthRes.status, 200);
+  const healthJson = await healthRes.json();
+  assert.equal(healthJson.engine, 'fastify');
+  assert.equal(healthJson.ws, true);
+
+  const apiJoin1 = await fetch(`http://localhost:${testPort}/api/room/join`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ roomCode: 'FAST-100A', isHost: true, player: { clientId: 'c1', name: 'Alpha', isHost: true }, settings: { minPlayers: 2 } })
+  }).then((r) => r.json());
+  assert.equal(apiJoin1.roster.length, 1);
+
+  // Two live WebSocket clients join FAST-100A and receive instant pub/sub event
+  const ws1 = new WebSocket(`ws://localhost:${testPort}/ws/room?room=FAST-100A&clientId=c1`);
+  const ws2 = new WebSocket(`ws://localhost:${testPort}/ws/room?room=FAST-100A&clientId=c2`);
+  await Promise.all([
+    new Promise((res) => ws1.once('open', res)),
+    new Promise((res) => ws2.once('open', res))
+  ]);
+
+  const got2PlayersOnWs1 = new Promise((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error('WS roster sync timeout')), 3000);
+    ws1.on('message', (d) => {
+      const m = JSON.parse(d.toString());
+      if (m.kind === 'roster' && Array.isArray(m.roster) && m.roster.length === 2) {
+        clearTimeout(t);
+        resolve(m.roster);
+      }
+    });
+  });
+
+  ws1.send(JSON.stringify({ kind: 'join', clientId: 'c1', player: { clientId: 'c1', name: 'Alpha', isHost: true } }));
+  ws2.send(JSON.stringify({ kind: 'join', clientId: 'c2', player: { clientId: 'c2', name: 'Bravo', isHost: false } }));
+  const syncedRoster = await got2PlayersOnWs1;
+  assert.equal(syncedRoster.length, 2, 'WS must sync second player to host instantly');
+
+  const gotBroadcastOnWs2 = new Promise((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error('WS broadcast timeout')), 3000);
+    ws2.on('message', (d) => {
+      const m = JSON.parse(d.toString());
+      if (m.kind === 'event' && m.payload?.type === 'countdown_skip') {
+        clearTimeout(t);
+        resolve(m.payload);
+      }
+    });
+  });
+  ws1.send(JSON.stringify({ kind: 'event', clientId: 'c1', payload: { type: 'countdown_skip', matchId: 'm-1' } }));
+  const bcast = await gotBroadcastOnWs2;
+  assert.equal(bcast.matchId, 'm-1');
+  ws1.close();
+  ws2.close();
+
+  // Check Vercel serverless /api/room handler compatibility
+  const vercelRoomOut = await invokeHandler(roomHandler, {
+    method: 'POST',
+    body: { action: 'join', roomCode: 'VERC-200B', isHost: true, player: { clientId: 'vc1', name: 'Edge', isHost: true } }
+  });
+  assert.equal(vercelRoomOut.status, 200);
+  assert.equal(vercelRoomOut.json.roster.length, 1);
+
+  console.log('ALL COTE GRID, MASTERMIND, FASTIFY+WS & INBUILT REACT UI TESTS PASSED.');
 } finally {
   srv.kill();
 }

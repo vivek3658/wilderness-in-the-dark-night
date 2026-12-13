@@ -24,6 +24,8 @@ export const store = {
   lang: 'en',
   screen: 'authScreen',
   backendMode: 'pending',
+  wsEnabled: false,
+  serverEngine: '',
   supabase: null,
   channel: null,
   user: null,
