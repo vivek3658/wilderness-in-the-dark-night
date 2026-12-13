@@ -286,18 +286,14 @@ export function connectRoomRealtime(roomCode, user, presencePayload, { onPresenc
   // 2. SUPABASE HYBRID ENGINE (Presence + Broadcast Redundant Roster Sync)
   // =========================================================================
   if (store.supabase) {
-    const ch = store.supabase.channel(`room:${roomCode}`, {
-      config: {
-        presence: { key: myKey },
-        broadcast: { self: false, ack: false }
-      }
-    });
-
+    let ch = null;
     let isSubscribed = false;
     let closed = false;
+    let reconnectTimer = null;
     const pendingQueue = [];
 
     const mergePresenceState = () => {
+      if (!ch) return;
       const state = ch.presenceState();
       const raw = Object.values(state).flat();
       for (const p of raw) {
@@ -309,63 +305,87 @@ export function connectRoomRealtime(roomCode, user, presencePayload, { onPresenc
 
     const rawBroadcast = (payload) => {
       const enriched = { ...payload, senderClientId: myKey };
-      if (!isSubscribed) {
+      if (!isSubscribed || !ch) {
         if (pendingQueue.length < 30) pendingQueue.push(enriched);
         return;
       }
       ch.send({ type: 'broadcast', event: 'game_event', payload: enriched }).catch(() => {});
     };
 
-    ch.on('presence', { event: 'sync' }, mergePresenceState)
-      .on('presence', { event: 'join' }, ({ newPresences }) => {
-        for (const p of newPresences || []) {
-          const k = p?.clientId || p?.id;
-          if (k) peers.set(k, { ...p, lastSeen: Date.now() });
-        }
-        emitRoster();
-      })
-      .on('presence', { event: 'leave' }, ({ key }) => {
-        if (key && key !== myKey) {
-          peers.delete(key);
-          emitRoster();
-        }
-      })
-      .on('broadcast', { event: 'game_event' }, ({ payload }) => {
-        if (!payload || payload.senderClientId === myKey) return;
-        // Handle redundant broadcast roster messages transparently so 2+ players ALWAYS show
-        if (payload.type === 'roster_hello' || payload.type === 'roster_hb') {
-          const p = payload.player;
-          if (p && (p.clientId || p.id)) {
-            peers.set(p.clientId || p.id, { ...p, lastSeen: Date.now() });
-            emitRoster();
-            if (payload.type === 'roster_hello') {
-              rawBroadcast({ type: 'roster_hb', player: mySlim });
-            }
-          }
-          return;
-        }
-        if (payload.type === 'roster_bye') {
-          if (payload.clientId && payload.clientId !== myKey) {
-            peers.delete(payload.clientId);
-            emitRoster();
-          }
-          return;
-        }
-        onEvent(payload);
-      })
-      .subscribe((status) => {
-        if (status === 'SUBSCRIBED' && !closed) {
-          isSubscribed = true;
-          // Broadcast hello immediately in parallel with Presence track() for instant 2+ player visibility
-          rawBroadcast({ type: 'roster_hello', player: mySlim });
-          ch.track(mySlim).catch(() => {});
-          while (pendingQueue.length > 0) {
-            const p = pendingQueue.shift();
-            ch.send({ type: 'broadcast', event: 'game_event', payload: p }).catch(() => {});
-          }
-          onSubscribed?.();
+    const mountChannel = () => {
+      if (closed) return;
+      if (ch) {
+        try { store.supabase?.removeChannel(ch)?.catch?.(() => {}); } catch { /* ignore */ }
+      }
+      isSubscribed = false;
+      ch = store.supabase.channel(`room:${roomCode}`, {
+        config: {
+          presence: { key: myKey },
+          broadcast: { self: false, ack: false }
         }
       });
+
+      ch.on('presence', { event: 'sync' }, mergePresenceState)
+        .on('presence', { event: 'join' }, ({ newPresences }) => {
+          for (const p of newPresences || []) {
+            const k = p?.clientId || p?.id;
+            if (k) peers.set(k, { ...p, lastSeen: Date.now() });
+          }
+          emitRoster();
+        })
+        .on('presence', { event: 'leave' }, ({ key }) => {
+          if (key && key !== myKey) {
+            peers.delete(key);
+            emitRoster();
+          }
+        })
+        .on('broadcast', { event: 'game_event' }, ({ payload }) => {
+          if (!payload || payload.senderClientId === myKey) return;
+          if (payload.type === 'roster_hello' || payload.type === 'roster_hb') {
+            const p = payload.player;
+            if (p && (p.clientId || p.id)) {
+              peers.set(p.clientId || p.id, { ...p, lastSeen: Date.now() });
+              emitRoster();
+              if (payload.type === 'roster_hello') {
+                rawBroadcast({ type: 'roster_hb', player: mySlim });
+              }
+            }
+            return;
+          }
+          if (payload.type === 'roster_bye') {
+            if (payload.clientId && payload.clientId !== myKey) {
+              peers.delete(payload.clientId);
+              emitRoster();
+            }
+            return;
+          }
+          onEvent(payload);
+        })
+        .subscribe((status) => {
+          if (closed) return;
+          if (status === 'SUBSCRIBED') {
+            isSubscribed = true;
+            if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+            rawBroadcast({ type: 'roster_hello', player: mySlim });
+            ch.track(mySlim).catch(() => {});
+            while (pendingQueue.length > 0) {
+              const p = pendingQueue.shift();
+              ch.send({ type: 'broadcast', event: 'game_event', payload: p }).catch(() => {});
+            }
+            onSubscribed?.();
+          } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+            isSubscribed = false;
+            if (!reconnectTimer && !closed) {
+              reconnectTimer = setTimeout(() => {
+                reconnectTimer = null;
+                mountChannel();
+              }, 1100);
+            }
+          }
+        });
+    };
+
+    mountChannel();
 
     const hb = setInterval(() => {
       if (isSubscribed && !closed) {
@@ -373,31 +393,32 @@ export function connectRoomRealtime(roomCode, user, presencePayload, { onPresenc
         rawBroadcast({ type: 'roster_hb', player: mySlim });
         emitRoster();
       }
-    }, 3000);
+    }, 1800);
 
     store.channel = {
       type: 'supabase',
-      raw: ch,
+      get raw() { return ch; },
       send: rawBroadcast,
       updatePresence(next) {
         mySlim = slimPresencePayload(next);
         peers.set(myKey, { ...mySlim, lastSeen: Date.now() });
         emitRoster();
-        if (isSubscribed) {
+        if (isSubscribed && ch) {
           ch.track(mySlim).catch(() => {});
           rawBroadcast({ type: 'roster_hb', player: mySlim });
         }
       },
       close() {
         closed = true;
+        if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
         clearInterval(hb);
         pendingQueue.length = 0;
-        if (isSubscribed) {
+        if (isSubscribed && ch) {
           try { ch.send({ type: 'broadcast', event: 'game_event', payload: { type: 'roster_bye', clientId: myKey, senderClientId: myKey } }).catch(() => {}); } catch { /* ignore */ }
         }
         isSubscribed = false;
-        try { ch.untrack?.().catch(() => {}); } catch { /* ignore */ }
-        try { store.supabase?.removeChannel(ch)?.catch?.(() => {}); } catch { /* ignore */ }
+        try { ch?.untrack?.().catch(() => {}); } catch { /* ignore */ }
+        try { if (ch) store.supabase?.removeChannel(ch)?.catch?.(() => {}); } catch { /* ignore */ }
       }
     };
     return store.channel;

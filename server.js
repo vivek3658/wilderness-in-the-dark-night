@@ -188,9 +188,9 @@ export function buildFastifyApp({ roomStore = new RoomStore(), attachWs = true }
 
     reply.header('Content-Type', entry.mime);
     reply.header('Vary', 'Accept-Encoding');
-    if (relPath === 'sw.js') {
+    if (relPath === 'sw.js' || relPath === 'index.html' || relPath.startsWith('src/')) {
       reply.header('Cache-Control', 'no-cache, no-store, must-revalidate');
-      reply.header('Service-Worker-Allowed', '/');
+      if (relPath === 'sw.js') reply.header('Service-Worker-Allowed', '/');
     } else {
       reply.header('Cache-Control', 'public, max-age=60');
     }

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'wilderness-v6';
+const CACHE_NAME = 'wilderness-v7';
 const APP_SHELL = [
   '/',
   '/index.html',
@@ -62,7 +62,7 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin) return;
 
   event.respondWith(
-    fetch(event.request)
+    fetch(event.request, { cache: 'no-store' })
       .then((res) => {
         const copy = res.clone();
         caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));

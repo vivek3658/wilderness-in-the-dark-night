@@ -314,6 +314,32 @@ export function calibrateNearHost() {
   showInteractivePopup({ title: 'Calibrated to Host!', message: 'Coarse laptop location synced to arena.', icon: '🎯', variant: 'volt', sound: 'coin' });
 }
 
+function buildStateSyncPayload() {
+  return {
+    type: 'state_sync',
+    id: myMatchId(),
+    matchId: store.matchId,
+    prepLeft: store.prepLeft,
+    center: store.center,
+    settings: store.settings,
+    vaults: store.vaults,
+    totalSec: store.totalSec,
+    secLeft: store.secLeft,
+    nextCoinSec: store.nextCoinSec,
+    nextLootSec: store.nextLootSec,
+    zones: store.zones,
+    designatedCellId: store.designatedCellId,
+    teamScores: store.teamScores,
+    safeZoneRadiusM: store.safeZoneRadiusM,
+    globalShutdownUntilTs: store.globalShutdownUntilTs,
+    globalShutdownBy: store.globalShutdownBy,
+    coins: store.coins,
+    lootCrates: store.lootCrates,
+    gate: store.gate,
+    players: store.players
+  };
+}
+
 function connectLobbyChannel(code) {
   let prevRosterIds = new Set();
   connectRoomRealtime(code, store.user, buildPresencePayload(), {
@@ -350,14 +376,7 @@ function connectLobbyChannel(code) {
       if (store.isHost) {
         broadcastGameEvent({ type: 'lobby_sync', id: myMatchId(), settings: store.settings, chat: store.lobbyChat.slice(-20) });
         if (store.matchId) {
-          broadcastGameEvent({
-            type: 'state_sync', id: myMatchId(), matchId: store.matchId, prepLeft: store.prepLeft,
-            secLeft: store.secLeft, nextCoinSec: store.nextCoinSec, nextLootSec: store.nextLootSec,
-            zones: store.zones, designatedCellId: store.designatedCellId, teamScores: store.teamScores,
-            safeZoneRadiusM: store.safeZoneRadiusM, globalShutdownUntilTs: store.globalShutdownUntilTs,
-            globalShutdownBy: store.globalShutdownBy, coins: store.coins, lootCrates: store.lootCrates,
-            gate: store.gate, players: store.players
-          });
+          broadcastGameEvent(buildStateSyncPayload());
         }
       } else {
         broadcastGameEvent({ type: 'lobby_sync_req', id: myMatchId() });
@@ -522,6 +541,7 @@ export function startMatchByHost(onError) {
       });
     }
 
+    const matchId = `m-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     const payload = {
       type: 'countdown_start',
       id: myMatchId(),
@@ -727,8 +747,11 @@ function stepDrillBotShade() {
   notifyStore();
 }
 
-function startLiveGpsWatch() {
-  if (store.watchId && navigator.geolocation) navigator.geolocation.clearWatch(store.watchId);
+function startLiveGpsWatch(highAccuracy = true) {
+  if (store.watchId && navigator.geolocation) {
+    navigator.geolocation.clearWatch(store.watchId);
+    store.watchId = null;
+  }
   if (!navigator.geolocation) {
     gpsWatchdog.reportLost(Date.now(), 'Geolocation unsupported');
     return;
@@ -759,12 +782,16 @@ function startLiveGpsWatch() {
       onMyGpsUpdate(fix.pos);
     },
     (err) => {
+      if (err?.code === 3) {
+        if (highAccuracy) startLiveGpsWatch(false);
+        return;
+      }
       gpsWatchdog.reportLost(Date.now(), err?.code === 1 ? 'Location permission denied' : 'Location is OFF');
       store.gpsWatchdogState = gpsWatchdog.evaluate(Date.now());
       store.toastText = 'GPS signal lost — turn Location ON!';
       notifyStore();
     },
-    { enableHighAccuracy: true, maximumAge: 0, timeout: 8000 }
+    { enableHighAccuracy: highAccuracy, maximumAge: 10000, timeout: 15000 }
   );
 }
 
@@ -1177,14 +1204,7 @@ function handleRemoteEvent(payload) {
     if (Array.isArray(payload.chat)) for (const m of payload.chat) appendChatMessage(store.lobbyChat, m);
     notifyStore();
   } else if (payload.type === 'match_resync_req' && store.isHost && store.matchId === payload.matchId) {
-    broadcastGameEvent({
-      type: 'state_sync', id: myMatchId(), matchId: store.matchId, prepLeft: store.prepLeft,
-      secLeft: store.secLeft, nextCoinSec: store.nextCoinSec, nextLootSec: store.nextLootSec,
-      zones: store.zones, designatedCellId: store.designatedCellId, teamScores: store.teamScores,
-      safeZoneRadiusM: store.safeZoneRadiusM, globalShutdownUntilTs: store.globalShutdownUntilTs,
-      globalShutdownBy: store.globalShutdownBy, coins: store.coins, lootCrates: store.lootCrates,
-      gate: store.gate, players: store.players
-    });
+    broadcastGameEvent(buildStateSyncPayload());
   } else if (payload.type === 'lobby_chat') {
     if (appendChatMessage(store.lobbyChat, payload.msg)) { sfx.chat(); notifyStore(); }
   } else if (payload.type === 'game_chat') {
@@ -1309,6 +1329,12 @@ function handleRemoteEvent(payload) {
     store.lootCrates = store.lootCrates.filter((l) => l.id !== payload.lootId);
     renderMap(); notifyStore();
   } else if (payload.type === 'state_sync' && !store.isHost) {
+    if ((!store.matchId || store.screen !== 'gameScreen') && Array.isArray(payload.players) && payload.players.length > 0 && payload.center) {
+      beginSynchronizedCountdown({
+        ...payload,
+        prepLeft: payload.prepLeft ?? 0
+      });
+    }
     if (payload.prepLeft === 0 && store.prepLeft > 0) {
       finishCountdownAndStart(true);
     }
@@ -1482,14 +1508,7 @@ function gameTick() {
     }
 
     if (store.secLeft % 3 === 0) {
-      broadcastGameEvent({
-        type: 'state_sync', id: myMatchId(), matchId: store.matchId, prepLeft: store.prepLeft,
-        secLeft: store.secLeft, nextCoinSec: store.nextCoinSec, nextLootSec: store.nextLootSec,
-        zones: store.zones, designatedCellId: store.designatedCellId, teamScores: store.teamScores,
-        safeZoneRadiusM: store.safeZoneRadiusM, globalShutdownUntilTs: store.globalShutdownUntilTs,
-        globalShutdownBy: store.globalShutdownBy, coins: store.coins, lootCrates: store.lootCrates,
-        gate: store.gate, players: store.players
-      });
+      broadcastGameEvent(buildStateSyncPayload());
     }
   } else {
     store.nextCoinSec = Math.max(0, store.nextCoinSec - 1);
@@ -1779,6 +1798,25 @@ export function bootApplication() {
 
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('/sw.js').catch(() => {});
+  }
+
+  const resyncNow = () => {
+    if (!store.roomCode || !store.user) return;
+    if (store.channel) {
+      store.channel.updatePresence(buildPresencePayload());
+      if (!store.isHost) {
+        broadcastGameEvent({ type: 'lobby_sync_req', id: myMatchId() });
+        if (store.matchId) broadcastGameEvent({ type: 'match_resync_req', id: myMatchId(), matchId: store.matchId });
+      }
+    }
+  };
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') resyncNow();
+    });
+  }
+  if (typeof window !== 'undefined') {
+    window.addEventListener('online', resyncNow);
   }
 
   initBackendClient().then((mode) => {
