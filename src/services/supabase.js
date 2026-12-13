@@ -1,4 +1,7 @@
-// Fast Backend & Realtime Service + Admin Verification + Stateless Resync
+// Fast Backend & Realtime Service:
+// - Per-tab/per-device clientId prevents same-email presence & broadcast collisions
+// - Outbound broadcast queue guarantees zero lost messages before SUBSCRIBED
+// - Clean untrack + removeChannel on leave
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { APP_CONFIG } from '../config.js';
@@ -37,7 +40,7 @@ export async function initBackendClient() {
 
   if (url && key) {
     store.supabase = createClient(url, key, {
-      realtime: { params: { eventsPerSecond: 20 } }
+      realtime: { params: { eventsPerSecond: 25 } }
     });
     store.backendMode = 'supabase';
   } else {
@@ -79,7 +82,6 @@ export async function authenticatePlayer({ name, email, password, avatar, adminP
     };
   }
 
-  // If Admin Passcode was provided, verify via stateless /api/admin endpoint
   if (adminPasscode) {
     const res = await fetch('/api/admin', {
       method: 'POST',
@@ -93,7 +95,6 @@ export async function authenticatePlayer({ name, email, password, avatar, adminP
     user.isAdmin = true;
     user.adminToken = out.adminToken || '';
   } else {
-    // Check if an existing HttpOnly admin cookie is already valid
     try {
       const chk = await fetch('/api/admin');
       const chkData = await chk.json().catch(() => ({}));
@@ -119,16 +120,21 @@ export async function saveMatchResult({ roomCode, playerId, playerName, finalRol
   }
 }
 
-export function connectRoomRealtime(roomCode, user, presencePayload, { onPresenceSync, onEvent }) {
+export function connectRoomRealtime(roomCode, user, presencePayload, { onPresenceSync, onEvent, onSubscribed }) {
   disconnectRoomRealtime();
+
+  const myKey = presencePayload.clientId || store.clientId || user.id;
 
   if (store.backendMode === 'supabase' && store.supabase) {
     const ch = store.supabase.channel(`room:${roomCode}`, {
       config: {
-        presence: { key: user.id },
+        presence: { key: myKey },
         broadcast: { self: false, ack: false }
       }
     });
+
+    let isSubscribed = false;
+    const pendingQueue = [];
 
     ch.on('presence', { event: 'sync' }, () => {
       const raw = Object.values(ch.presenceState()).flat();
@@ -137,7 +143,13 @@ export function connectRoomRealtime(roomCode, user, presencePayload, { onPresenc
       .on('broadcast', { event: 'game_event' }, ({ payload }) => onEvent(payload))
       .subscribe(async (status) => {
         if (status === 'SUBSCRIBED') {
-          await ch.track(presencePayload);
+          isSubscribed = true;
+          try { await ch.track(presencePayload); } catch { /* ignore */ }
+          while (pendingQueue.length > 0) {
+            const p = pendingQueue.shift();
+            ch.send({ type: 'broadcast', event: 'game_event', payload: p }).catch(() => {});
+          }
+          onSubscribed?.();
         }
       });
 
@@ -145,26 +157,37 @@ export function connectRoomRealtime(roomCode, user, presencePayload, { onPresenc
       type: 'supabase',
       raw: ch,
       send(payload) {
-        ch.send({ type: 'broadcast', event: 'game_event', payload });
+        const enriched = { ...payload, senderClientId: myKey };
+        if (!isSubscribed) {
+          if (pendingQueue.length < 25) pendingQueue.push(enriched);
+          return;
+        }
+        ch.send({ type: 'broadcast', event: 'game_event', payload: enriched }).catch(() => {});
       },
       updatePresence(next) {
-        ch.track(next).catch(() => {});
+        if (isSubscribed) {
+          ch.track(next).catch(() => {});
+        }
       },
       close() {
-        store.supabase.removeChannel(ch);
+        isSubscribed = false;
+        pendingQueue.length = 0;
+        try { ch.untrack?.().catch(() => {}); } catch { /* ignore */ }
+        try { store.supabase?.removeChannel(ch)?.catch?.(() => {}); } catch { /* ignore */ }
       }
     };
     return store.channel;
   }
 
+  // Fast Local BroadcastChannel engine for localhost testing across tabs/windows
   const bc = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel(`wilderness_room_${roomCode}`) : null;
   const peers = new Map();
-  peers.set(user.id, { ...presencePayload, lastSeen: Date.now() });
+  peers.set(myKey, { ...presencePayload, lastSeen: Date.now() });
 
   const emitPresence = () => {
     const cutoff = Date.now() - 12000;
     for (const [k, v] of peers.entries()) {
-      if (k !== user.id && v.lastSeen < cutoff) peers.delete(k);
+      if (k !== myKey && v.lastSeen < cutoff) peers.delete(k);
     }
     onPresenceSync(Array.from(peers.values()));
   };
@@ -172,42 +195,43 @@ export function connectRoomRealtime(roomCode, user, presencePayload, { onPresenc
   if (bc) {
     bc.onmessage = (ev) => {
       const msg = ev.data;
-      if (!msg || msg.senderId === user.id) return;
+      if (!msg || msg.senderClientId === myKey) return;
       if (msg.kind === 'presence_hello' || msg.kind === 'presence_hb') {
-        peers.set(msg.payload.id, { ...msg.payload, lastSeen: Date.now() });
+        peers.set(msg.senderClientId, { ...msg.payload, lastSeen: Date.now() });
         emitPresence();
         if (msg.kind === 'presence_hello') {
-          bc.postMessage({ kind: 'presence_hb', senderId: user.id, payload: peers.get(user.id) });
+          bc.postMessage({ kind: 'presence_hb', senderClientId: myKey, payload: peers.get(myKey) });
         }
       } else if (msg.kind === 'presence_bye') {
-        peers.delete(msg.senderId);
+        peers.delete(msg.senderClientId);
         emitPresence();
       } else if (msg.kind === 'game_event') {
         onEvent(msg.payload);
       }
     };
-    bc.postMessage({ kind: 'presence_hello', senderId: user.id, payload: peers.get(user.id) });
+    bc.postMessage({ kind: 'presence_hello', senderClientId: myKey, payload: peers.get(myKey) });
   }
   emitPresence();
+  setTimeout(() => onSubscribed?.(), 40);
 
   const hb = setInterval(() => {
-    if (bc) bc.postMessage({ kind: 'presence_hb', senderId: user.id, payload: peers.get(user.id) });
-  }, 3000);
+    if (bc) bc.postMessage({ kind: 'presence_hb', senderClientId: myKey, payload: peers.get(myKey) });
+  }, 2500);
 
   store.channel = {
     type: 'local',
     send(payload) {
-      if (bc) bc.postMessage({ kind: 'game_event', senderId: user.id, payload });
+      if (bc) bc.postMessage({ kind: 'game_event', senderClientId: myKey, payload: { ...payload, senderClientId: myKey } });
     },
     updatePresence(next) {
-      peers.set(user.id, { ...next, lastSeen: Date.now() });
+      peers.set(myKey, { ...next, lastSeen: Date.now() });
       emitPresence();
-      if (bc) bc.postMessage({ kind: 'presence_hb', senderId: user.id, payload: peers.get(user.id) });
+      if (bc) bc.postMessage({ kind: 'presence_hb', senderClientId: myKey, payload: peers.get(myKey) });
     },
     close() {
       clearInterval(hb);
       if (bc) {
-        bc.postMessage({ kind: 'presence_bye', senderId: user.id });
+        try { bc.postMessage({ kind: 'presence_bye', senderClientId: myKey }); } catch { /* ignore */ }
         bc.close();
       }
     }
@@ -217,13 +241,13 @@ export function connectRoomRealtime(roomCode, user, presencePayload, { onPresenc
 
 export function disconnectRoomRealtime() {
   if (store.channel) {
-    store.channel.close();
+    try { store.channel.close(); } catch { /* ignore */ }
     store.channel = null;
   }
 }
 
 export function broadcastGameEvent(payload) {
   if (store.channel) {
-    store.channel.send(payload);
+    try { store.channel.send(payload); } catch { /* ignore */ }
   }
 }

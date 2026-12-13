@@ -221,22 +221,20 @@
 .gate-pill.show { display: flex; }
 .gate-pill.lasthope { background: var(--crimson); color: #ffffff; }
 
-/* Global GPS-Off Kick Alert Bar */
+/* Global GPS-Off Kick Alert Bar (flex flow so it NEVER covers Leave buttons!) */
 .gps-watchdog-bar {
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  z-index: 75;
+  position: relative;
+  z-index: 25;
+  flex-shrink: 0;
   background: rgba(127, 29, 29, 0.97);
   border-bottom: 2px solid var(--crimson);
   color: #fff;
-  padding: 10px 12px;
+  padding: 8px 12px;
   display: none;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  font-size: 0.73rem;
+  font-size: 0.71rem;
   font-weight: 800;
 }
 .gps-watchdog-bar.show { display: flex; }

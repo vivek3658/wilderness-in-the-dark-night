@@ -24,9 +24,10 @@ export const GAME_MODES = {
   cote_y3v3: {
     id: 'cote_y3v3',
     title: 'CLASSROOM EXAM Y3V3',
-    subtitle: 'Squad A vs B, VIP Leaders & Designated Spot Capture',
+    subtitle: 'Min 6 Players · 2 Teams (VIP, Guard & Commander) · Highest Score Wins',
     badge: 'GAME 3 · TEAM EXAM',
-    defaultDuration: 30,
+    defaultDuration: 20,
+    defaultMinPlayers: 6,
     defaultRadius: 300,
     zoneComplexity: true
   },
@@ -119,16 +120,21 @@ export function sanitizeSettings(raw = {}) {
   const terrain = raw.terrain === 'chali' ? 'chali' : 'ground';
 
   const parsedDur = Number(raw.durationMins);
-  const durationMins = Number.isFinite(parsedDur) && parsedDur >= 3 && parsedDur <= 120
+  let durationMins = Number.isFinite(parsedDur) && parsedDur >= 3 && parsedDur <= 120
     ? Math.round(parsedDur)
     : (GAME_MODES[gameMode]?.defaultDuration || 60);
+  // COTE Y3V3 has a limited fast-paced exam duration (max 30m)
+  if (gameMode === 'cote_y3v3') {
+    durationMins = Math.min(30, Math.max(5, durationMins));
+  }
 
   const maxCap = [20, 50, 100].includes(Number(raw.maxCap)) ? Number(raw.maxCap) : 20;
-  // Strict minimum 2 players (customizable 2..10, clamped below maxCap)
+  // Strict minimum players: >= 2 for standard games, default 6 for COTE Y3V3 (customizable 2..10)
   const rawMin = Number(raw.minPlayers);
+  const defaultMin = GAME_MODES[gameMode]?.defaultMinPlayers || 2;
   const minPlayers = gameMode === 'solo_drill'
     ? 1
-    : Math.max(2, Math.min(maxCap, Number.isFinite(rawMin) ? Math.round(rawMin) : 2));
+    : Math.max(2, Math.min(maxCap, Number.isFinite(rawMin) ? Math.round(rawMin) : defaultMin));
 
   const arenaRadiusM = [150, 220, 250, 300, 350, 500].includes(Number(raw.arenaRadiusM))
     ? Number(raw.arenaRadiusM)
@@ -176,14 +182,15 @@ export function validateLobbyStart(roster, settings) {
   const unique = [];
   const seen = new Set();
   for (const r of roster || []) {
-    if (r?.id && !seen.has(r.id)) {
-      seen.add(r.id);
+    const key = r?.clientId || r?.id;
+    if (key && !seen.has(key)) {
+      seen.add(key);
       unique.push(r);
     }
   }
   const minReq = settings.gameMode === 'solo_drill' ? 1 : Math.max(2, settings.minPlayers || 2);
   if (unique.length < minReq) {
-    return { ok: false, error: `Minimum ${minReq} distinct players required to start (${unique.length}/${minReq}).` };
+    return { ok: false, error: `Minimum ${minReq} players required to start (${unique.length}/${minReq}).` };
   }
   if (unique.length > (settings.maxCap || 20)) {
     return { ok: false, error: `Player count (${unique.length}) exceeds room cap (${settings.maxCap}).` };
@@ -198,8 +205,9 @@ export function assignMatchRoles(roster, rng = Math.random, { allowSolo = false,
   const unique = [];
   const seen = new Set();
   for (const r of roster) {
-    if (r?.id && !seen.has(r.id)) {
-      seen.add(r.id);
+    const key = r?.clientId || r?.id;
+    if (key && !seen.has(key)) {
+      seen.add(key);
       unique.push(r);
     }
   }
@@ -208,11 +216,11 @@ export function assignMatchRoles(roster, rng = Math.random, { allowSolo = false,
   }
 
   if (gameMode === 'coin_keep' || gameMode === 'pubg_royale') {
-    return unique.map((p) => ({ id: p.id, name: p.name, role: 'runner' }));
+    return unique.map((p) => ({ id: p.clientId || p.id, name: p.name, role: 'runner' }));
   }
 
   if (allowSolo && unique.length === 1) {
-    return [{ id: unique[0].id, name: unique[0].name, role: 'runner' }];
+    return [{ id: unique[0].clientId || unique[0].id, name: unique[0].name, role: 'runner' }];
   }
 
   const shadeCount = unique.length >= 20 ? 3 : unique.length >= 9 ? 2 : 1;
@@ -228,7 +236,7 @@ export function assignMatchRoles(roster, rng = Math.random, { allowSolo = false,
   const mastermindIdx = hasMastermind ? indices[shadeCount] : -1;
 
   return unique.map((p, idx) => ({
-    id: p.id,
+    id: p.clientId || p.id,
     name: p.name,
     role: shadeIdxSet.has(idx) ? 'shade' : idx === mastermindIdx ? 'mastermind' : 'runner'
   }));

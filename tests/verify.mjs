@@ -35,6 +35,7 @@ import {
 } from '../src/utils/game-rules.js';
 import {
   assignExamTeams,
+  isVipProtectedByGuard,
   applyExamElimination,
   awardSpotCapture,
   evaluateExamOutcome
@@ -229,18 +230,37 @@ assert.ok(coinMarkerHtml(true).includes('SIGNAL?') && lootCrateHtml('LOOT').incl
 // ---------------------------------------------------------------------------
 // 5C. Game 3 (COTE Y3V3 Squad Exam) & Game 4 (PUBG Long-Range Ballistics)
 // ---------------------------------------------------------------------------
-const y3Roster = Array.from({ length: 6 }, (_, i) => ({ id: `y${i}`, name: `Student${i}` }));
+const y3Roster = [
+  { id: 'u1', clientId: 'c1', name: 'Kiyo', preferredTeam: 'A', preferredExamRole: 'vip' },
+  { id: 'u1', clientId: 'c2', name: 'Horikita', preferredTeam: 'A', preferredExamRole: 'commander' },
+  { id: 'u3', clientId: 'c3', name: 'Sudo', preferredTeam: 'A', preferredExamRole: 'guard' },
+  { id: 'u4', clientId: 'c4', name: 'Ryuen', preferredTeam: 'B', preferredExamRole: 'vip' },
+  { id: 'u5', clientId: 'c5', name: 'Albert', preferredTeam: 'B', preferredExamRole: 'guard' },
+  { id: 'u6', clientId: 'c6', name: 'Ibuki', preferredTeam: 'B', preferredExamRole: 'commander' }
+];
+assert.equal(GAME_MODES.cote_y3v3.defaultMinPlayers, 6);
+assert.equal(sanitizeSettings({ gameMode: 'cote_y3v3', durationMins: 90 }).durationMins, 30);
+assert.equal(validateLobbyStart(y3Roster, sanitizeSettings({ gameMode: 'cote_y3v3', minPlayers: 6 })).ok, true);
+
 const y3Teamed = assignExamTeams(y3Roster);
 assert.equal(y3Teamed.filter((p) => p.team === 'A').length, 3);
 assert.equal(y3Teamed.filter((p) => p.team === 'B').length, 3);
-assert.equal(y3Teamed.filter((p) => p.team === 'A' && p.isVip).length, 1);
-assert.equal(y3Teamed.filter((p) => p.team === 'B' && p.isVip).length, 1);
+assert.equal(y3Teamed.find((p) => p.id === 'c1')?.isVip, true);
+assert.equal(y3Teamed.find((p) => p.id === 'c2')?.isCommander, true);
+assert.equal(y3Teamed.find((p) => p.id === 'c3')?.isGuard, true);
 
 const y3Scores = { A: 0, B: 0 };
 const vipB = y3Teamed.find((p) => p.team === 'B' && p.isVip);
+const guardB = y3Teamed.find((p) => p.team === 'B' && p.isGuard);
 const agentA = y3Teamed.find((p) => p.team === 'A');
+vipB.pos = origin;
+guardB.pos = offsetLatLng(origin, 10, 0);
+assert.equal(isVipProtectedByGuard(vipB, y3Teamed, 20), true);
+assert.equal(applyExamElimination({ players: y3Teamed, scores: y3Scores, attackerId: agentA.id, victimId: vipB.id }).reason, 'vip_guarded');
+assert.equal(applyExamElimination({ players: y3Teamed, scores: y3Scores, attackerId: agentA.id, victimId: guardB.id }).pts, 45);
+assert.equal(isVipProtectedByGuard(vipB, y3Teamed, 20), false);
 assert.equal(applyExamElimination({ players: y3Teamed, scores: y3Scores, attackerId: agentA.id, victimId: vipB.id }).pts, 100);
-assert.equal(y3Scores.A, 100);
+assert.equal(y3Scores.A, 145);
 assert.equal(awardSpotCapture({ scores: y3Scores, team: 'B', pts: 50 }).total, 50);
 assert.equal(evaluateExamOutcome(agentA, y3Scores), 'ESCAPED');
 

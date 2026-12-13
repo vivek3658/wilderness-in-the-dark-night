@@ -5,7 +5,22 @@ import { DEFAULT_UI_PREFS } from '../utils/themes.js';
 
 const listeners = new Set();
 
+function getOrCreateClientId() {
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      let cid = sessionStorage.getItem('wdn_client_id_v1');
+      if (!cid) {
+        cid = `cli-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+        sessionStorage.setItem('wdn_client_id_v1', cid);
+      }
+      return cid;
+    }
+  } catch { /* ignore */ }
+  return `cli-${Math.random().toString(36).slice(2, 10)}`;
+}
+
 export const store = {
+  clientId: getOrCreateClientId(),
   lang: 'en',
   screen: 'authScreen',
   backendMode: 'pending',
@@ -21,6 +36,8 @@ export const store = {
   settings: { ...DEFAULT_SETTINGS },
 
   roster: [],
+  preferredTeam: 'AUTO',       // 'AUTO' | 'A' | 'B' for COTE Y3V3
+  preferredExamRole: 'AUTO',   // 'AUTO' | 'vip' | 'guard' | 'commander' | 'agent'
   lobbyChat: [],
   gameChat: [],
   unreadGameChat: 0,
@@ -90,6 +107,7 @@ export const store = {
 
   watchId: null,
   lobbyWatchId: null,
+  lobbySyncHandle: null,
   tickHandle: null,
   prepHandle: null,
   gpsWatchdogHandle: null,

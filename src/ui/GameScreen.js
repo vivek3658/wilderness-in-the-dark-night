@@ -12,6 +12,7 @@ import { formatAccuracyBadge } from '../services/gps.js';
 import { ICONS } from '../components/icons.js';
 import {
   T,
+  myMatchId,
   mapEngine,
   renderMap,
   getNearestTarget,
@@ -63,10 +64,13 @@ export function GameScreen() {
     }
   }, [s.activeModal, s.certInfo]);
 
-  const me = s.players.find((p) => p.id === s.user?.id);
+  const myId = myMatchId();
+  const me = s.players.find((p) => p.id === myId);
   const isCoinKeep = s.settings.gameMode === 'coin_keep';
   const isY3V3 = s.settings.gameMode === 'cote_y3v3';
   const isPubg = s.settings.gameMode === 'pubg_royale';
+  const myVip = isY3V3 && me ? s.players.find((p) => p.team === me.team && p.isVip && p.role !== 'captured') : null;
+  const commanderVipDist = isY3V3 && me?.role === 'commander' && myVip ? Math.round(haversineM(me.pos, myVip.pos)) : null;
   const isOw = me?.role === 'overwatch';
   const isShade = me?.role === 'shade';
   const isMastermind = me?.role === 'mastermind';
@@ -146,13 +150,21 @@ export function GameScreen() {
         variant: nearEnemy ? 'crimson' : '',
         disabled: !nearEnemy
       },
-      {
-        ico: html`<${RawSvg} svg=${ICONS.radar} />`,
-        lbl: s.sonarCd > 0 ? `${s.sonarCd}s` : 'TEAM SCAN',
-        sub: '5s enemy reveal',
-        variant: '',
-        disabled: s.sonarCd > 0
-      }
+      me.role === 'commander'
+        ? {
+            ico: html`<${RawSvg} svg=${ICONS.radar} />`,
+            lbl: 'ORDER VIP',
+            sub: commanderVipDist !== null ? `VIP ${commanderVipDist}m · Tap` : 'Send Squad Order',
+            variant: 'volt',
+            disabled: false
+          }
+        : {
+            ico: html`<${RawSvg} svg=${ICONS.radar} />`,
+            lbl: s.sonarCd > 0 ? `${s.sonarCd}s` : 'TEAM SCAN',
+            sub: '5s enemy reveal',
+            variant: '',
+            disabled: s.sonarCd > 0
+          }
     ];
   } else if (me && isCoinKeep) {
     const usesLeft = me.selfHideUsesLeft || 0;
@@ -288,6 +300,7 @@ export function GameScreen() {
             <span className="cote-badge">GRID: <strong>${myCell ? myCell.id : '--'}</strong></span>
             ${(s.settings.gameMode === 'classic' || isY3V3) && s.designatedCellId && html`<span className="cote-badge spot">SPOT: <strong>${s.designatedCellId}</strong></span>`}
             ${isY3V3 && html`<span className="cote-badge">A: <strong>${s.teamScores.A}</strong> · B: <strong>${s.teamScores.B}</strong></span>`}
+            ${isY3V3 && me && html`<span className="cote-badge">${me.isVip ? '★ VIP' : me.isGuard ? '🛡️ GUARD' : me.role === 'commander' ? `📡 CMDR${commanderVipDist !== null ? ` · VIP ${commanderVipDist}m` : ''}` : '🎯 AGENT'}</span>`}
             ${isPubg && html`<span className="cote-badge spot">ZONE: <strong>${s.safeZoneRadiusM}m</strong> · ALIVE: <strong>${s.players.filter((p) => p.role !== 'captured' && (p.hp ?? 100) > 0).length}</strong></span>`}
             ${isCoinKeep && html`
               <span className="cote-badge spot">
@@ -319,8 +332,8 @@ export function GameScreen() {
                 ${!s.gameChat.length
                   ? html`<div className="chat-empty">No tactical alerts yet.</div>`
                   : s.gameChat.map((m) => html`
-                      <div key=${m.id} className=${`chat-msg ${m.senderId === s.user?.id ? 'me' : ''} ${m.role === 'overwatch' ? 'ow' : ''}`}>
-                        <div className="chat-meta">${m.senderId === s.user?.id ? 'You' : m.senderName}</div>
+                      <div key=${m.id} className=${`chat-msg ${m.senderId === myId ? 'me' : ''} ${m.role === 'overwatch' ? 'ow' : ''}`}>
+                        <div className="chat-meta">${m.senderId === myId ? 'You' : m.senderName}</div>
                         <div className="chat-bubble">${m.text}</div>
                       </div>
                     `)
@@ -397,11 +410,13 @@ export function GameScreen() {
                 ? (me?.hasCoin
                     ? `You start with a Coin! Survive ${s.settings.durationMins}m without getting stolen. Use 30s GPS Hide wisely!`
                     : `Track & Steal from Coin Holders! Hold any Coin when the timer ends to win.`)
-                : isShade
-                  ? 'Wait for countdown, then hunt & Capture/Kill Runners!'
-                  : isMastermind
-                    ? 'You are THE MASTERMIND (4+ players)! Plant grid decoys, scan intel & jam rivals.'
-                    : 'Runners scatter now! Collect 3 Coins & deposit in Vaults!'}
+                : isY3V3
+                  ? `Class ${me?.team || 'A'} · ${me?.isVip ? '★ VIP Leader (2× Spot speed)' : me?.isGuard ? '🛡️ Bodyguard (Shields VIP ≤20m)' : me?.role === 'commander' ? '📡 Commander (Linked to VIP — send orders!)' : '🎯 Field Agent — Tag rivals & hold Spot!'}`
+                  : isShade
+                    ? 'Wait for countdown, then hunt & Capture/Kill Runners!'
+                    : isMastermind
+                      ? 'You are THE MASTERMIND (4+ players)! Plant grid decoys, scan intel & jam rivals.'
+                      : 'Runners scatter now! Collect 3 Coins & deposit in Vaults!'}
             </p>
             ${(s.isHost || s.user?.isAdmin) && s.settings.allowSkipTimer && html`
               <button className="cta-volt" id="skipTimerBtn" type="button" onClick=${skipCountdownTimer} style=${{ marginTop: '8px' }}>
@@ -409,6 +424,9 @@ export function GameScreen() {
                 <span className="arrows">&gt;&gt;&gt;</span>
               </button>
             `}
+            <button className="btn-ghost" type="button" onClick=${() => leaveCurrentRoom('manual')} style=${{ marginTop: '8px' }}>
+              ${T('btnLeaveGame')}
+            </button>
           </div>
         `}
 

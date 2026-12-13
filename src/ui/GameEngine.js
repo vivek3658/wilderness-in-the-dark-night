@@ -44,6 +44,7 @@ import {
 } from '../utils/coin-keep.js';
 import {
   assignExamTeams,
+  isVipProtectedByGuard,
   applyExamElimination,
   awardSpotCapture,
   evaluateExamOutcome
@@ -75,6 +76,7 @@ export const mapEngine = new TacticalMap25D('map');
 let lastPosBroadcastAt = 0;
 
 export const T = (k) => (I18N[store.lang]?.[k] || I18N.en[k] || k);
+export const myMatchId = () => store.clientId || store.user?.id;
 
 export function setScreen(screen) {
   store.screen = screen;
@@ -103,6 +105,7 @@ export function selectGameMode(modeId) {
   store.selectedGameMode = mode.id;
   store.settings.gameMode = mode.id;
   store.settings.durationMins = mode.defaultDuration;
+  store.settings.minPlayers = mode.defaultMinPlayers || (mode.id === 'solo_drill' ? 1 : 2);
   store.settings.arenaRadiusM = mode.defaultRadius;
   store.settings.zoneComplexity = mode.zoneComplexity;
   store.settings.matchName = mode.title;
@@ -173,16 +176,27 @@ export function createLobbyAndEnter() {
 
 function buildPresencePayload() {
   return {
-    id: store.user.id,
+    id: myMatchId(),
+    clientId: store.clientId,
+    accountId: store.user.id,
     name: store.user.name,
     avatar: store.user.avatar || '',
     isHost: store.isHost,
     isAdmin: Boolean(store.user.isAdmin),
+    preferredTeam: store.preferredTeam === 'AUTO' ? '' : store.preferredTeam,
+    preferredExamRole: store.preferredExamRole === 'AUTO' ? '' : store.preferredExamRole,
     accuracy: Math.round(store.myGps.accuracy || 999),
     rawPos: store.myGps.rawPos,
     pos: store.myGps.pos,
     calibrated: store.myGps.calibrated
   };
+}
+
+export function setExamPreference({ team, role }) {
+  if (team !== undefined) store.preferredTeam = team;
+  if (role !== undefined) store.preferredExamRole = role;
+  store.channel?.updatePresence(buildPresencePayload());
+  notifyStore();
 }
 
 function startGpsWatchdogLoop() {
@@ -300,10 +314,14 @@ function connectLobbyChannel(code) {
     onPresenceSync(raw) {
       const mapById = new Map();
       for (const p of raw) {
-        if (p?.id) {
-          mapById.set(p.id, {
-            id: p.id, name: p.name, avatar: p.avatar || '', isHost: Boolean(p.isHost),
-            isAdmin: Boolean(p.isAdmin), accuracy: p.accuracy ?? 999, pos: p.pos || null, calibrated: Boolean(p.calibrated)
+        const key = p?.clientId || p?.id;
+        if (key) {
+          mapById.set(key, {
+            id: key, clientId: key, accountId: p.accountId || p.id,
+            name: p.name, avatar: p.avatar || '', isHost: Boolean(p.isHost),
+            isAdmin: Boolean(p.isAdmin),
+            preferredTeam: p.preferredTeam || '', preferredExamRole: p.preferredExamRole || '',
+            accuracy: p.accuracy ?? 999, pos: p.pos || null, calibrated: Boolean(p.calibrated)
           });
         }
       }
@@ -311,19 +329,39 @@ function connectLobbyChannel(code) {
 
       const nextIds = new Set(store.roster.map((p) => p.id));
       for (const p of store.roster) {
-        if (!prevRosterIds.has(p.id) && p.id !== store.user.id && prevRosterIds.size > 0) {
+        if (!prevRosterIds.has(p.id) && p.id !== myMatchId() && prevRosterIds.size > 0) {
           showInteractivePopup({ title: `${p.name} joined!`, message: `${store.roster.length} players in lobby`, icon: '👋', variant: 'info', sound: 'chat' });
           if (store.isHost) {
-            broadcastGameEvent({ type: 'lobby_sync', id: store.user.id, settings: store.settings, chat: store.lobbyChat.slice(-20) });
+            broadcastGameEvent({ type: 'lobby_sync', id: myMatchId(), settings: store.settings, chat: store.lobbyChat.slice(-20) });
           }
         }
       }
       prevRosterIds = nextIds;
 
       if (!store.isHost && prevRosterIds.size > 1) {
-        broadcastGameEvent({ type: 'lobby_sync_req', id: store.user.id });
+        broadcastGameEvent({ type: 'lobby_sync_req', id: myMatchId() });
       }
       notifyStore();
+    },
+    onSubscribed() {
+      if (store.isHost) {
+        broadcastGameEvent({ type: 'lobby_sync', id: myMatchId(), settings: store.settings, chat: store.lobbyChat.slice(-20) });
+        if (store.matchId) {
+          broadcastGameEvent({
+            type: 'state_sync', id: myMatchId(), matchId: store.matchId, prepLeft: store.prepLeft,
+            secLeft: store.secLeft, nextCoinSec: store.nextCoinSec, nextLootSec: store.nextLootSec,
+            zones: store.zones, designatedCellId: store.designatedCellId, teamScores: store.teamScores,
+            safeZoneRadiusM: store.safeZoneRadiusM, globalShutdownUntilTs: store.globalShutdownUntilTs,
+            globalShutdownBy: store.globalShutdownBy, coins: store.coins, lootCrates: store.lootCrates,
+            gate: store.gate, players: store.players
+          });
+        }
+      } else {
+        broadcastGameEvent({ type: 'lobby_sync_req', id: myMatchId() });
+        if (store.matchId) {
+          broadcastGameEvent({ type: 'match_resync_req', id: myMatchId(), matchId: store.matchId });
+        }
+      }
     },
     onEvent: handleRemoteEvent
   });
@@ -343,34 +381,39 @@ export function joinLobbyRoom(code, isRefreshRestore = false) {
   startGpsWatchdogLoop();
   connectLobbyChannel(code);
 
+  if (store.lobbySyncHandle) clearInterval(store.lobbySyncHandle);
+  store.lobbySyncHandle = setInterval(() => {
+    if (store.screen !== 'lobbyScreen') return;
+    if (store.isHost) {
+      broadcastGameEvent({ type: 'lobby_sync', id: myMatchId(), settings: store.settings, chat: store.lobbyChat.slice(-20) });
+    } else {
+      broadcastGameEvent({ type: 'lobby_sync_req', id: myMatchId() });
+    }
+  }, 2500);
+
   if (isRefreshRestore) {
     showInteractivePopup({ title: 'Session Restored', message: `Reconnected to ${code} after refresh`, icon: '🔄', variant: 'volt' });
-  }
-  if (store.isHost) {
-    setTimeout(() => {
-      broadcastGameEvent({ type: 'lobby_sync', id: store.user.id, settings: store.settings, chat: store.lobbyChat.slice(-20) });
-    }, 350);
   }
 }
 
 export function sendLobbyChat(text) {
   const clean = String(text || '').trim();
   if (!clean) return;
-  const msg = { id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, senderId: store.user.id, senderName: store.user.name, text: clean, ts: Date.now() };
+  const msg = { id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, senderId: myMatchId(), senderName: store.user.name, text: clean, ts: Date.now() };
   appendChatMessage(store.lobbyChat, msg);
   sfx.chat();
-  broadcastGameEvent({ type: 'lobby_chat', id: store.user.id, msg });
+  broadcastGameEvent({ type: 'lobby_chat', id: myMatchId(), msg });
   notifyStore();
 }
 
 export function sendGameChat(text) {
   const clean = String(text || '').trim();
   if (!clean) return;
-  const me = store.players.find((p) => p.id === store.user.id);
-  const msg = { id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, senderId: store.user.id, senderName: store.user.name, role: me?.role || 'runner', text: clean, ts: Date.now() };
+  const me = store.players.find((p) => p.id === myMatchId());
+  const msg = { id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, senderId: myMatchId(), senderName: store.user.name, role: me?.role || 'runner', text: clean, ts: Date.now() };
   appendChatMessage(store.gameChat, msg);
   sfx.chat();
-  broadcastGameEvent({ type: 'game_chat', id: store.user.id, msg });
+  broadcastGameEvent({ type: 'game_chat', id: myMatchId(), msg });
   notifyStore();
 }
 
@@ -426,7 +469,7 @@ export function startMatchByHost(onError) {
           ? rp.pos
           : spawnInsideCircle(store.center, Math.min(40, r * 0.4), 4);
         return {
-          id: p.id, name: p.name, role: p.role, team: p.team, isVip: p.isVip,
+          id: p.id, name: p.name, role: p.role, team: p.team, isVip: p.isVip, isGuard: p.isGuard, isCommander: p.isCommander,
           pos: startPos, accuracy: rp?.accuracy || 10, heading: 0, pocket: 0, vaulted: 0, lightOn: true, stateSeq: 0
         };
       });
@@ -473,7 +516,7 @@ export function startMatchByHost(onError) {
 
     const payload = {
       type: 'countdown_start',
-      id: store.user.id,
+      id: myMatchId(),
       matchId,
       prepLeft: APP_CONFIG.PREP_DURATION_SEC,
       center: store.center,
@@ -537,12 +580,13 @@ function restoreMatchFromSnapshot(roomCode, snap) {
   startGpsWatchdogLoop();
   connectLobbyChannel(roomCode);
   startActiveGameplay();
-  broadcastGameEvent({ type: 'match_resync_req', id: store.user.id, matchId: store.matchId });
+  broadcastGameEvent({ type: 'match_resync_req', id: myMatchId(), matchId: store.matchId });
   showInteractivePopup({ title: 'Exam Session Restored', message: 'Reconnected to live COTE Grid after refresh.', icon: '🔄', variant: 'volt' });
 }
 
 function beginSynchronizedCountdown(payload) {
   if (store.matchId === payload.matchId) return;
+  if (store.lobbySyncHandle) { clearInterval(store.lobbySyncHandle); store.lobbySyncHandle = null; }
   if (store.lobbyWatchId && navigator.geolocation) {
     navigator.geolocation.clearWatch(store.lobbyWatchId);
     store.lobbyWatchId = null;
@@ -570,17 +614,22 @@ function beginSynchronizedCountdown(payload) {
   requestWakeLock();
   vibrate([100, 50, 100]);
 
+  if (store.prepLeft <= 0) {
+    finishCountdownAndStart(true);
+    return;
+  }
+
   if (store.prepHandle) clearInterval(store.prepHandle);
   store.prepHandle = setInterval(() => {
     store.prepLeft--;
     if (store.prepLeft <= 5 && store.prepLeft > 0) sfx.tick();
 
-    if (store.isHost && store.prepLeft > 0 && store.prepLeft % 3 === 0) {
+    if (store.isHost && store.prepLeft > 0 && store.prepLeft % 2 === 0) {
       broadcastGameEvent({
-        type: 'countdown_start', id: store.user.id, matchId: store.matchId,
+        type: 'countdown_start', id: myMatchId(), matchId: store.matchId,
         prepLeft: store.prepLeft, center: store.center, settings: store.settings,
         vaults: store.vaults, zones: store.zones, designatedCellId: store.designatedCellId,
-        coins: store.coins, players: store.players
+        coins: store.coins, lootCrates: store.lootCrates, safeZoneRadiusM: store.safeZoneRadiusM, players: store.players
       });
     }
     notifyStore();
@@ -603,7 +652,8 @@ export function finishCountdownAndStart(wasSkipped = false) {
 
 export function skipCountdownTimer() {
   if (!(store.isHost || store.user?.isAdmin) || !store.settings.allowSkipTimer) return;
-  broadcastGameEvent({ type: 'countdown_skip', id: store.user.id, matchId: store.matchId });
+  broadcastGameEvent({ type: 'countdown_skip', id: myMatchId(), matchId: store.matchId });
+  setTimeout(() => broadcastGameEvent({ type: 'countdown_skip', id: myMatchId(), matchId: store.matchId }), 350);
   finishCountdownAndStart(true);
 }
 
@@ -660,7 +710,7 @@ function startActiveGameplay() {
 
 function stepDrillBotShade() {
   const bot = store.players.find((p) => p.isBot);
-  const me = store.players.find((p) => p.id === store.user.id);
+  const me = store.players.find((p) => p.id === myMatchId());
   if (!bot || !me || me.role === 'captured' || me.role === 'escaped') return;
   const brg = bearingDeg(bot.pos, me.pos);
   const rad = (brg * Math.PI) / 180;
@@ -717,7 +767,7 @@ function startLiveGpsWatch() {
 }
 
 function onMyGpsUpdate(newPos) {
-  const me = store.players.find((p) => p.id === store.user.id);
+  const me = store.players.find((p) => p.id === myMatchId());
   if (!me || me.role === 'overwatch' || me.role === 'captured' || me.role === 'escaped') return;
 
   me.pos = newPos;
@@ -742,7 +792,7 @@ function onMyGpsUpdate(newPos) {
         me.medkits = (me.medkits || 0) + 1;
         showInteractivePopup({ title: 'MEDKIT PICKED UP', message: `Medkits: ${me.medkits}`, icon: '➕', variant: 'volt', sound: 'coin' });
       }
-      broadcastGameEvent({ type: 'ck_loot_taken', id: store.user.id, lootId: crate.id });
+      broadcastGameEvent({ type: 'ck_loot_taken', id: myMatchId(), lootId: crate.id });
     }
   } else if (store.settings.gameMode === 'coin_keep') {
     const lIdx = store.lootCrates.findIndex((lc) => haversineM(me.pos, lc.pos) <= APP_CONFIG.PICKUP_RADIUS_M + 4);
@@ -755,7 +805,7 @@ function onMyGpsUpdate(newPos) {
         message: rolled.ability.desc,
         icon: '🎁', variant: 'volt', sound: 'vault'
       });
-      broadcastGameEvent({ type: 'ck_loot_taken', id: store.user.id, lootId: takenLoot.id });
+      broadcastGameEvent({ type: 'ck_loot_taken', id: myMatchId(), lootId: takenLoot.id });
       persistMatchToCookies();
     }
   } else if (me.role !== 'shade' && store.settings.gameMode !== 'cote_y3v3' && accurateEnough && !store.tamperFlag) {
@@ -767,7 +817,7 @@ function onMyGpsUpdate(newPos) {
       vibrate([60, 40, 60]);
       store.toastText = `Grabbed Coin! Pocket = ${me.pocket} — Deposit at Vault A or B!`;
       showInteractivePopup({ title: 'Coin Collected!', message: `Pocket: ${me.pocket} — Sprint to Vault A or B`, icon: '🪙', variant: 'volt', sound: 'coin' });
-      broadcastGameEvent({ type: 'coin_taken', id: store.user.id, coinId: taken.id, pocket: me.pocket });
+      broadcastGameEvent({ type: 'coin_taken', id: myMatchId(), coinId: taken.id, pocket: me.pocket });
       persistMatchToCookies();
     }
   }
@@ -775,7 +825,7 @@ function onMyGpsUpdate(newPos) {
   if (store.gate && (me.role === 'vanguard' || (store.gate.lastHope && me.role === 'runner'))) {
     if (haversineM(me.pos, store.gate.pos) <= APP_CONFIG.GATE_RADIUS_M) {
       me.role = 'escaped';
-      broadcastGameEvent({ type: 'player_escaped', id: store.user.id, name: me.name });
+      broadcastGameEvent({ type: 'player_escaped', id: myMatchId(), name: me.name });
       persistMatchToCookies();
       triggerFinish('ESCAPED');
       return;
@@ -786,7 +836,7 @@ function onMyGpsUpdate(newPos) {
   if (now - lastPosBroadcastAt >= APP_CONFIG.POS_BROADCAST_MS) {
     lastPosBroadcastAt = now;
     broadcastGameEvent({
-      type: 'pos', id: store.user.id, pos: me.pos,
+      type: 'pos', id: myMatchId(), pos: me.pos,
       accuracy: Math.round(me.accuracy || 10), heading: Math.round(me.heading || 0),
       pocket: me.pocket, vaulted: me.vaulted, lightOn: me.lightOn,
       role: me.role, stateSeq: me.stateSeq || 0
@@ -802,12 +852,12 @@ function onMyGpsUpdate(newPos) {
 // ============================================================================
 
 export function mastermindDeployDecoy(cell) {
-  const me = store.players.find((p) => p.id === store.user?.id);
+  const me = store.players.find((p) => p.id === myMatchId());
   if (!me || me.role !== 'mastermind' || store.decoyCd > 0 || !cell) return;
   store.decoyCd = 18;
   const decoy = { id: Date.now(), cellId: cell.id, pos: cell.center, ttl: 18 };
   store.decoys.push(decoy);
-  broadcastGameEvent({ type: 'mm_decoy', id: store.user.id, decoy });
+  broadcastGameEvent({ type: 'mm_decoy', id: myMatchId(), decoy });
   showInteractivePopup({ title: `Decoy Planted at ${cell.id}!`, message: 'Rivals see a false signal on their grid.', icon: '🎭', variant: 'volt', sound: 'sonar' });
   store.activeModal = null;
   renderMap();
@@ -815,7 +865,7 @@ export function mastermindDeployDecoy(cell) {
 }
 
 export function mastermindTriggerScan() {
-  const me = store.players.find((p) => p.id === store.user?.id);
+  const me = store.players.find((p) => p.id === myMatchId());
   if (!me || me.role !== 'mastermind' || store.scanCd > 0) return;
   store.scanCd = 22;
   store.mastermindScanUntilTs = Date.now() + 8000;
@@ -826,10 +876,10 @@ export function mastermindTriggerScan() {
 }
 
 export function mastermindTriggerJam() {
-  const me = store.players.find((p) => p.id === store.user?.id);
+  const me = store.players.find((p) => p.id === myMatchId());
   if (!me || me.role !== 'mastermind' || store.jamCd > 0) return;
   store.jamCd = 28;
-  broadcastGameEvent({ type: 'mm_jam', id: store.user.id, durationMs: 10000 });
+  broadcastGameEvent({ type: 'mm_jam', id: myMatchId(), durationMs: 10000 });
   showInteractivePopup({ title: 'Grid Radar Jammed!', message: 'Rivals’ route lines disabled for 10s.', icon: '⚡', variant: 'crimson', sound: 'alert' });
   store.activeModal = null;
   notifyStore();
@@ -840,11 +890,11 @@ export function mastermindTriggerJam() {
 // ============================================================================
 
 export function handleMapClick(clickedPos) {
-  const me = store.players.find((p) => p.id === store.user?.id);
+  const me = store.players.find((p) => p.id === myMatchId());
   if (!me) return;
   if (me.role === 'overwatch') {
     store.owPing = { pos: clickedPos, ttl: 10 };
-    broadcastGameEvent({ type: 'ow_ping', id: store.user.id, pos: clickedPos });
+    broadcastGameEvent({ type: 'ow_ping', id: myMatchId(), pos: clickedPos });
     store.toastText = 'Overwatch beacon dropped!';
     renderMap();
     notifyStore();
@@ -855,7 +905,7 @@ export function handleMapClick(clickedPos) {
 }
 
 export function performGameAction(slotIdx) {
-  const me = store.players.find((p) => p.id === store.user?.id);
+  const me = store.players.find((p) => p.id === myMatchId());
   if (!me) return;
 
   if (store.settings.gameMode === 'pubg_royale') {
@@ -884,7 +934,7 @@ export function performGameAction(slotIdx) {
       });
       broadcastGameEvent({
         type: 'pubg_shot',
-        id: store.user.id,
+        id: myMatchId(),
         origin: me.pos,
         aimHeadingDeg: store.aimHeadingDeg,
         rangeM: weapon.rangeM,
@@ -937,38 +987,42 @@ export function performGameAction(slotIdx) {
   if (store.settings.gameMode === 'cote_y3v3') {
     if (slotIdx === 0) {
       store.lightOn = !store.lightOn; me.lightOn = store.lightOn; sfx.click();
-      broadcastGameEvent({ type: 'pos', id: store.user.id, pos: me.pos, pocket: 0, vaulted: 0, lightOn: me.lightOn, role: me.role, stateSeq: me.stateSeq || 0 });
+      broadcastGameEvent({ type: 'pos', id: myMatchId(), pos: me.pos, pocket: 0, vaulted: 0, lightOn: me.lightOn, role: me.role, stateSeq: me.stateSeq || 0 });
       renderMap(); notifyStore();
     } else if (slotIdx === 1) {
-      // Tag Rival Squad Member
       const enemy = store.players.find((p) =>
         p.id !== me.id && p.team !== me.team && p.role !== 'captured' && haversineM(me.pos, p.pos) <= 16
       );
       if (!enemy) return;
       const res = applyExamElimination({ players: store.players, scores: store.teamScores, attackerId: me.id, victimId: enemy.id });
-      if (res.ok) {
-        broadcastGameEvent({ type: 'y3_tag', id: store.user.id, victimId: enemy.id, scores: store.teamScores });
-        showInteractivePopup({ title: `TAGGED ${enemy.name} (+${res.pts} PTS)`, message: res.wasVip ? 'VIP LEADER ELIMINATED!' : `Team ${me.team}: ${store.teamScores[me.team]} pts`, icon: '🎯', variant: 'volt', sound: 'capture' });
+      if (!res.ok) {
+        if (res.reason === 'vip_guarded') {
+          showInteractivePopup({ title: 'VIP GUARDED!', message: 'Eliminate their Guard within 20m first!', icon: '🛡️', variant: 'crimson', sound: 'alert' });
+        }
+        return;
+      }
+      broadcastGameEvent({ type: 'y3_tag', id: myMatchId(), victimId: enemy.id, scores: store.teamScores });
+      showInteractivePopup({ title: `TAGGED ${enemy.name} (+${res.pts} PTS)`, message: res.wasVip ? 'VIP LEADER ELIMINATED!' : `Team ${me.team}: ${store.teamScores[me.team]} pts`, icon: '🎯', variant: 'volt', sound: 'capture' });
+      renderMap(); notifyStore();
+    } else if (slotIdx === 2) {
+      if (me.role === 'commander') {
+        // Commander links directly to VIP and sends Tactical Spot Order
+        const myVip = store.players.find((p) => p.team === me.team && p.isVip && p.role !== 'captured');
+        const msgText = store.designatedCellId
+          ? `COMMANDER ORDER: Move to Spot ${store.designatedCellId}!${myVip ? ` (VIP ${myVip.name})` : ''}`
+          : 'COMMANDER ORDER: Regroup with VIP!';
+        broadcastGameEvent({ type: 'y3_order', id: myMatchId(), team: me.team, senderName: me.name, msg: msgText, pos: me.pos });
+        showInteractivePopup({ title: 'ORDER SENT TO VIP & SQUAD', message: msgText, icon: '📡', variant: 'volt', sound: 'sonar' });
+      } else {
+        if (store.sonarCd > 0) return;
+        store.sonarCd = 15;
+        sfx.sonar();
+        mapEngine.pulseSonar(me.pos, 95);
+        store.radarRevealUntilTs = Date.now() + 5000;
         renderMap(); notifyStore();
       }
-    } else if (slotIdx === 2) {
-      if (store.sonarCd > 0) return;
-      store.sonarCd = 15;
-      sfx.sonar();
-      mapEngine.pulseSonar(me.pos, 95);
-      store.radarRevealUntilTs = Date.now() + 5000;
-      renderMap(); notifyStore();
     }
     return;
-  }
-
-  if (store.settings.gameMode === 'pubg_royale') {
-    return { pos: store.center, dist: haversineM(me.pos, store.center), arrow: compassDirection(bearingDeg(me.pos, store.center)), label: `Safe Center (${store.safeZoneRadiusM}m)` };
-  }
-
-  if (store.settings.gameMode === 'cote_y3v3' && store.grid && store.designatedCellId) {
-    const spot = store.grid.cells.find((c) => c.id === store.designatedCellId);
-    if (spot) return { pos: spot.center, dist: haversineM(me.pos, spot.center), arrow: compassDirection(bearingDeg(me.pos, spot.center)), label: `Spot ${spot.id}` };
   }
 
   if (store.settings.gameMode === 'coin_keep') {
@@ -981,7 +1035,7 @@ export function performGameAction(slotIdx) {
         return;
       }
       sfx.click();
-      broadcastGameEvent({ type: 'ck_self_hide', id: store.user.id, hiddenUntil: res.hiddenUntil });
+      broadcastGameEvent({ type: 'ck_self_hide', id: myMatchId(), hiddenUntil: res.hiddenUntil });
       showInteractivePopup({ title: 'GPS Hidden (30s)!', message: `Remaining uses: ${res.usesLeft}/${store.settings.maxSelfHideUses}`, icon: '🌑', variant: 'volt' });
       renderMap(); notifyStore();
     } else if (slotIdx === 1) {
@@ -989,9 +1043,9 @@ export function performGameAction(slotIdx) {
       const rad = APP_CONFIG.STEAL_RADIUS_M + boost + (store.settings.gpsMode === 'tolerant' ? 8 : 2);
       const target = findNearestCoinHolder(me, store.players, rad);
       if (!target || store.tamperFlag) return;
-      const res = applyCoinKeepSteal({ players: store.players, thiefId: store.user.id, victimId: target.player.id, now });
+      const res = applyCoinKeepSteal({ players: store.players, thiefId: myMatchId(), victimId: target.player.id, now });
       if (!res.ok) return;
-      broadcastGameEvent({ type: 'ck_steal', id: store.user.id, victimId: target.player.id, ts: now });
+      broadcastGameEvent({ type: 'ck_steal', id: myMatchId(), victimId: target.player.id, ts: now });
       vibrate([80, 40, 80]);
       showInteractivePopup({ title: `STOLE COIN FROM ${target.player.name}!`, message: 'Hold it until the timer ends to win!', icon: '🪙', variant: 'volt', sound: 'coin' });
       persistMatchToCookies(); renderMap(); notifyStore();
@@ -1001,7 +1055,7 @@ export function performGameAction(slotIdx) {
         if (res.ok) {
           store.globalShutdownUntilTs = res.shutdownUntil;
           store.globalShutdownBy = me.name;
-          broadcastGameEvent({ type: 'ck_global_shutdown', id: store.user.id, name: me.name, untilTs: res.shutdownUntil });
+          broadcastGameEvent({ type: 'ck_global_shutdown', id: myMatchId(), name: me.name, untilTs: res.shutdownUntil });
           showInteractivePopup({ title: 'GLOBAL GPS BLACKOUT (30s)!', message: 'Everyone’s GPS radar is disabled!', icon: '📡', variant: 'crimson', sound: 'alert' });
           renderMap(); notifyStore();
         }
@@ -1024,8 +1078,8 @@ export function performGameAction(slotIdx) {
 
   if (me.role === 'overwatch') {
     if (slotIdx === 0) store.toastText = 'Tap anywhere on the 2.5D grid to drop a beacon!';
-    if (slotIdx === 1) { broadcastGameEvent({ type: 'ow_msg', id: store.user.id, msg: '⚠️ Shade nearby!' }); store.toastText = 'Sent Shade warning!'; }
-    if (slotIdx === 2) { broadcastGameEvent({ type: 'ow_msg', id: store.user.id, msg: '🪙 Coin spotted ahead!' }); store.toastText = 'Sent Coin alert!'; }
+    if (slotIdx === 1) { broadcastGameEvent({ type: 'ow_msg', id: myMatchId(), msg: '⚠️ Shade nearby!' }); store.toastText = 'Sent Shade warning!'; }
+    if (slotIdx === 2) { broadcastGameEvent({ type: 'ow_msg', id: myMatchId(), msg: '🪙 Coin spotted ahead!' }); store.toastText = 'Sent Coin alert!'; }
     notifyStore();
     return;
   }
@@ -1035,9 +1089,9 @@ export function performGameAction(slotIdx) {
       const capTarget = findNearestCaptureTarget(me, store.players, APP_CONFIG.CAPTURE_RADIUS_M, store.settings.gpsMode);
       if (!capTarget) return;
       const victim = capTarget.player;
-      const res = applyCaptureEvent({ players: store.players, coins: store.coins, killerId: store.user.id, victimId: victim.id, captureRule: store.settings.captureRule });
+      const res = applyCaptureEvent({ players: store.players, coins: store.coins, killerId: myMatchId(), victimId: victim.id, captureRule: store.settings.captureRule });
       if (!res.ok) return;
-      broadcastGameEvent({ type: 'capture', id: store.user.id, victimId: victim.id, droppedCoins: res.droppedCoins });
+      broadcastGameEvent({ type: 'capture', id: myMatchId(), victimId: victim.id, droppedCoins: res.droppedCoins });
       vibrate([80, 40, 80]);
       showInteractivePopup({ title: `Captured ${victim.name}!`, message: res.droppedCoins.length ? `${res.droppedCoins.length} Coin(s) dropped!` : 'Target eliminated.', icon: '💀', variant: 'crimson', sound: 'capture' });
       renderMap(); notifyStore();
@@ -1057,7 +1111,7 @@ export function performGameAction(slotIdx) {
   if (me.role === 'mastermind') {
     if (slotIdx === 0) {
       store.lightOn = !store.lightOn; me.lightOn = store.lightOn; sfx.click();
-      broadcastGameEvent({ type: 'pos', id: store.user.id, pos: me.pos, pocket: me.pocket, vaulted: me.vaulted, lightOn: me.lightOn, role: me.role, stateSeq: me.stateSeq || 0 });
+      broadcastGameEvent({ type: 'pos', id: myMatchId(), pos: me.pos, pocket: me.pocket, vaulted: me.vaulted, lightOn: me.lightOn, role: me.role, stateSeq: me.stateSeq || 0 });
       renderMap(); notifyStore();
     } else if (slotIdx === 1) {
       setModal('mastermind');
@@ -1068,7 +1122,7 @@ export function performGameAction(slotIdx) {
         if (res.ok) {
           vibrate(90);
           showInteractivePopup({ title: res.promoted ? 'VANGUARD UNLOCKED!' : 'Coins Banked!', message: `Safe Vault: ${me.vaulted}/3`, icon: '🛡️', variant: 'volt', sound: 'vault' });
-          broadcastGameEvent({ type: 'pos', id: store.user.id, pos: me.pos, pocket: me.pocket, vaulted: me.vaulted, lightOn: me.lightOn, role: me.role, stateSeq: me.stateSeq || 0 });
+          broadcastGameEvent({ type: 'pos', id: myMatchId(), pos: me.pos, pocket: me.pocket, vaulted: me.vaulted, lightOn: me.lightOn, role: me.role, stateSeq: me.stateSeq || 0 });
           persistMatchToCookies(); renderMap(); notifyStore();
         }
       } else {
@@ -1081,15 +1135,15 @@ export function performGameAction(slotIdx) {
   // Standard Runner / Vanguard actions
   if (slotIdx === 0) {
     store.lightOn = !store.lightOn; me.lightOn = store.lightOn; sfx.click();
-    broadcastGameEvent({ type: 'pos', id: store.user.id, pos: me.pos, pocket: me.pocket, vaulted: me.vaulted, lightOn: me.lightOn, role: me.role, stateSeq: me.stateSeq || 0 });
+    broadcastGameEvent({ type: 'pos', id: myMatchId(), pos: me.pos, pocket: me.pocket, vaulted: me.vaulted, lightOn: me.lightOn, role: me.role, stateSeq: me.stateSeq || 0 });
     renderMap(); notifyStore();
   } else if (slotIdx === 1) {
     const stealTarget = findNearestStealTarget(me, store.players, APP_CONFIG.STEAL_RADIUS_M, store.settings.gpsMode);
     if (!stealTarget || store.tamperFlag) return;
     const victim = stealTarget.player;
-    const res = applyStealEvent({ players: store.players, thiefId: store.user.id, victimId: victim.id });
+    const res = applyStealEvent({ players: store.players, thiefId: myMatchId(), victimId: victim.id });
     if (!res.ok) return;
-    broadcastGameEvent({ type: 'steal', id: store.user.id, victimId: victim.id });
+    broadcastGameEvent({ type: 'steal', id: myMatchId(), victimId: victim.id });
     vibrate([80, 40, 80]);
     showInteractivePopup({ title: 'Heist Success!', message: `Stole 1 Coin from ${victim.name}!`, icon: '⚡', variant: 'volt', sound: 'coin' });
     persistMatchToCookies(); renderMap(); notifyStore();
@@ -1104,25 +1158,30 @@ export function performGameAction(slotIdx) {
       message: res.promoted ? '3/3 Secured! Reach a 30s Exit Gate!' : `Safe Vault: ${me.vaulted}/3`,
       icon: '🛡️', variant: 'volt', sound: 'vault'
     });
-    broadcastGameEvent({ type: 'pos', id: store.user.id, pos: me.pos, pocket: me.pocket, vaulted: me.vaulted, lightOn: me.lightOn, role: me.role, stateSeq: me.stateSeq || 0 });
+    broadcastGameEvent({ type: 'pos', id: myMatchId(), pos: me.pos, pocket: me.pocket, vaulted: me.vaulted, lightOn: me.lightOn, role: me.role, stateSeq: me.stateSeq || 0 });
     persistMatchToCookies(); renderMap(); notifyStore();
   }
 }
 
 function handleRemoteEvent(payload) {
-  if (!payload || payload.id === store.user?.id) return;
+  if (!payload) return;
+  if (payload.senderClientId && payload.senderClientId === store.clientId) return;
+  if (!payload.senderClientId && payload.id === myMatchId()) return;
 
   if (payload.type === 'lobby_sync_req' && store.isHost) {
-    broadcastGameEvent({ type: 'lobby_sync', id: store.user.id, settings: store.settings, chat: store.lobbyChat.slice(-20) });
+    broadcastGameEvent({ type: 'lobby_sync', id: myMatchId(), settings: store.settings, chat: store.lobbyChat.slice(-20) });
   } else if (payload.type === 'lobby_sync') {
     store.settings = sanitizeSettings(payload.settings);
     if (Array.isArray(payload.chat)) for (const m of payload.chat) appendChatMessage(store.lobbyChat, m);
     notifyStore();
   } else if (payload.type === 'match_resync_req' && store.isHost && store.matchId === payload.matchId) {
     broadcastGameEvent({
-      type: 'state_sync', id: store.user.id, secLeft: store.secLeft,
-      nextCoinSec: store.nextCoinSec, zones: store.zones, designatedCellId: store.designatedCellId,
-      coins: store.coins, gate: store.gate, players: store.players
+      type: 'state_sync', id: myMatchId(), matchId: store.matchId, prepLeft: store.prepLeft,
+      secLeft: store.secLeft, nextCoinSec: store.nextCoinSec, nextLootSec: store.nextLootSec,
+      zones: store.zones, designatedCellId: store.designatedCellId, teamScores: store.teamScores,
+      safeZoneRadiusM: store.safeZoneRadiusM, globalShutdownUntilTs: store.globalShutdownUntilTs,
+      globalShutdownBy: store.globalShutdownBy, coins: store.coins, lootCrates: store.lootCrates,
+      gate: store.gate, players: store.players
     });
   } else if (payload.type === 'lobby_chat') {
     if (appendChatMessage(store.lobbyChat, payload.msg)) { sfx.chat(); notifyStore(); }
@@ -1141,13 +1200,20 @@ function handleRemoteEvent(payload) {
   } else if (payload.type === 'countdown_start') {
     beginSynchronizedCountdown(payload);
   } else if (payload.type === 'countdown_skip') {
-    if (store.matchId === payload.matchId && store.prepHandle) finishCountdownAndStart(true);
+    if (store.matchId === payload.matchId && store.prepLeft > 0) finishCountdownAndStart(true);
   } else if (payload.type === 'zone_sync') {
     store.zones = payload.zones || [];
     store.zonePhase = payload.zonePhase ?? store.zonePhase;
     if (payload.designatedCellId) store.designatedCellId = payload.designatedCellId;
     showInteractivePopup({ title: 'Exam Grid Shifted!', message: 'New Designated Spot & Zone states active.', icon: '🗺️', variant: 'volt', sound: 'sonar' });
     renderMap(); notifyStore();
+  } else if (payload.type === 'y3_order') {
+    const me = store.players.find((p) => p.id === myMatchId());
+    if (me && me.team === payload.team) {
+      store.toastText = payload.msg;
+      showInteractivePopup({ title: `COMMANDER ${payload.senderName}`, message: payload.msg, icon: '📡', variant: 'volt', sound: 'sonar' });
+      notifyStore();
+    }
   } else if (payload.type === 'mm_decoy') {
     if (payload.decoy) {
       store.decoys.push(payload.decoy);
@@ -1162,8 +1228,8 @@ function handleRemoteEvent(payload) {
     const shooter = store.players.find((p) => p.id === payload.id);
     if (shooter) shooter.muzzleFlashUntil = Date.now() + 4000;
     if (payload.origin) mapEngine.flashTracer(payload.origin, payload.aimHeadingDeg, payload.rangeM || 85);
-    if (payload.hit && payload.targetId === store.user.id) {
-      const me = store.players.find((p) => p.id === store.user.id);
+    if (payload.hit && payload.targetId === myMatchId()) {
+      const me = store.players.find((p) => p.id === myMatchId());
       if (me) {
         let rem = payload.damage || 30;
         if ((me.armor || 0) > 0) {
@@ -1188,7 +1254,7 @@ function handleRemoteEvent(payload) {
       const v = store.players.find((p) => p.id === payload.targetId);
       if (v) { v.hp = 0; v.role = 'captured'; }
       const alive = store.players.filter((p) => p.role !== 'captured' && (p.hp ?? 100) > 0);
-      if (alive.length === 1 && alive[0].id === store.user.id) triggerFinish('ESCAPED');
+      if (alive.length === 1 && alive[0].id === myMatchId()) triggerFinish('ESCAPED');
     }
     renderMap(); notifyStore();
   } else if (payload.type === 'pubg_shrink') {
@@ -1199,7 +1265,7 @@ function handleRemoteEvent(payload) {
     if (payload.scores) store.teamScores = payload.scores;
     const victim = store.players.find((p) => p.id === payload.victimId);
     if (victim) victim.role = 'captured';
-    if (payload.victimId === store.user.id) {
+    if (payload.victimId === myMatchId()) {
       triggerFinish('CAPTURED');
     } else if (victim) {
       showInteractivePopup({ title: `${victim.name} Tagged!`, message: `Class A ${store.teamScores.A} · Class B ${store.teamScores.B}`, icon: '🎯', variant: 'info', sound: 'capture' });
@@ -1213,7 +1279,7 @@ function handleRemoteEvent(payload) {
   } else if (payload.type === 'ck_steal') {
     const res = applyCoinKeepSteal({ players: store.players, thiefId: payload.id, victimId: payload.victimId, now: payload.ts || Date.now() });
     if (res.ok) {
-      if (payload.victimId === store.user.id) {
+      if (payload.victimId === myMatchId()) {
         vibrate([120, 50, 120]);
         showInteractivePopup({ title: 'YOUR COIN WAS STOLEN!', message: `${res.thief.name} took the Coin — chase them!`, icon: '⚡', variant: 'crimson', sound: 'alert' });
       } else {
@@ -1241,16 +1307,33 @@ function handleRemoteEvent(payload) {
     store.lootCrates = store.lootCrates.filter((l) => l.id !== payload.lootId);
     renderMap(); notifyStore();
   } else if (payload.type === 'state_sync' && !store.isHost) {
+    if (payload.prepLeft === 0 && store.prepLeft > 0) {
+      finishCountdownAndStart(true);
+    }
     store.secLeft = payload.secLeft;
     store.nextCoinSec = payload.nextCoinSec;
+    if (payload.nextLootSec !== undefined) store.nextLootSec = payload.nextLootSec;
     if (Array.isArray(payload.zones)) store.zones = payload.zones;
     if (payload.designatedCellId) store.designatedCellId = payload.designatedCellId;
-    store.coins = payload.coins;
+    if (payload.teamScores) store.teamScores = payload.teamScores;
+    if (payload.safeZoneRadiusM) store.safeZoneRadiusM = payload.safeZoneRadiusM;
+    if (payload.globalShutdownUntilTs) {
+      store.globalShutdownUntilTs = payload.globalShutdownUntilTs;
+      store.globalShutdownBy = payload.globalShutdownBy || store.globalShutdownBy;
+    }
+    store.coins = payload.coins || [];
+    if (Array.isArray(payload.lootCrates)) store.lootCrates = payload.lootCrates;
     store.gate = payload.gate;
-    for (const remoteP of payload.players) {
+    const mineId = myMatchId();
+    for (const remoteP of payload.players || []) {
       const localP = store.players.find((x) => x.id === remoteP.id);
-      if (localP && localP.id !== store.user.id && (remoteP.stateSeq || 0) >= (localP.stateSeq || 0)) {
-        Object.assign(localP, { role: remoteP.role, pocket: remoteP.pocket, vaulted: remoteP.vaulted, lightOn: remoteP.lightOn, stateSeq: remoteP.stateSeq || 0 });
+      if (localP && localP.id !== mineId && (remoteP.stateSeq || 0) >= (localP.stateSeq || 0)) {
+        Object.assign(localP, {
+          role: remoteP.role, pocket: remoteP.pocket, vaulted: remoteP.vaulted, lightOn: remoteP.lightOn,
+          hasCoin: remoteP.hasCoin, hp: remoteP.hp, armor: remoteP.armor, team: remoteP.team,
+          isVip: remoteP.isVip, isGuard: remoteP.isGuard, isCommander: remoteP.isCommander,
+          gpsHiddenUntil: remoteP.gpsHiddenUntil, stateSeq: remoteP.stateSeq || 0
+        });
       }
     }
     renderMap(); notifyStore();
@@ -1277,7 +1360,7 @@ function handleRemoteEvent(payload) {
     }
   } else if (payload.type === 'steal') {
     applyStealEvent({ players: store.players, thiefId: payload.id, victimId: payload.victimId });
-    if (payload.victimId === store.user.id) {
+    if (payload.victimId === myMatchId()) {
       vibrate([120, 50, 120]);
       showInteractivePopup({ title: 'Coin Stolen!', message: 'A rival snatched 1 Coin from your pocket!', icon: '⚡', variant: 'crimson', sound: 'alert' });
     }
@@ -1286,7 +1369,7 @@ function handleRemoteEvent(payload) {
     const res = applyCaptureEvent({ players: store.players, coins: store.coins, killerId: payload.id, victimId: payload.victimId, captureRule: store.settings.captureRule });
     if (payload.droppedCoins?.length) for (const dc of payload.droppedCoins) if (!store.coins.some((c) => c.id === dc.id)) store.coins.push(dc);
     if (res.ok) {
-      if (payload.victimId === store.user.id) {
+      if (payload.victimId === myMatchId()) {
         vibrate([150, 60, 150, 60, 200]);
         if (store.settings.captureRule === 'convert') showInteractivePopup({ title: 'Converted to THE SHADE!', message: 'You now hunt surviving Runners!', icon: '💀', variant: 'crimson', sound: 'capture' });
         else triggerFinish('CAPTURED');
@@ -1339,7 +1422,7 @@ function gameTick() {
         store.nextShrinkSec = 75;
         store.safeZoneStep += 1;
         store.safeZoneRadiusM = computeNextSafeZone(store.safeZoneRadiusM, store.settings.arenaRadiusM, store.safeZoneStep);
-        broadcastGameEvent({ type: 'pubg_shrink', id: store.user.id, safeZoneRadiusM: store.safeZoneRadiusM });
+        broadcastGameEvent({ type: 'pubg_shrink', id: myMatchId(), safeZoneRadiusM: store.safeZoneRadiusM });
         showInteractivePopup({ title: 'BLUE ZONE SHRUNK', message: `Safe radius: ${store.safeZoneRadiusM}m`, icon: '⚠️', variant: 'crimson', sound: 'alert' });
       }
     } else if (store.settings.gameMode === 'coin_keep') {
@@ -1350,7 +1433,7 @@ function gameTick() {
         const pos = store.zones.length ? pickSurgeSpawnPoint(store.center, r, store.zones) : spawnInsideCircle(store.center, r, 14);
         const loot = { id: Date.now(), pos, label: 'LOOT' };
         store.lootCrates.push(loot);
-        broadcastGameEvent({ type: 'ck_loot_spawn', id: store.user.id, loot });
+        broadcastGameEvent({ type: 'ck_loot_spawn', id: myMatchId(), loot });
         showInteractivePopup({ title: 'MYSTERY LOOT DROPPED!', message: 'Grab the crate for a random ability!', icon: '📦', variant: 'volt', actionLabel: 'FOCUS', onAction: () => mapEngine.focusOn(loot.pos), sound: 'coin' });
       }
     } else if (store.settings.gameMode !== 'cote_y3v3') {
@@ -1361,7 +1444,7 @@ function gameTick() {
         const pos = store.zones.length ? pickSurgeSpawnPoint(store.center, r, store.zones) : spawnInsideCircle(store.center, r, 14);
         const coin = { id: Date.now(), pos };
         store.coins.push(coin);
-        broadcastGameEvent({ type: 'coin_spawn', id: store.user.id, coin });
+        broadcastGameEvent({ type: 'coin_spawn', id: myMatchId(), coin });
         vibrate(40);
         store.toastText = 'NEW COIN DROPPED!';
         showInteractivePopup({ title: 'New Coin Dropped!', message: 'Check your COTE Grid.', icon: '🪙', variant: 'volt', actionLabel: 'FOCUS', onAction: () => mapEngine.focusOn(coin.pos), sound: 'coin' });
@@ -1377,7 +1460,7 @@ function gameTick() {
           store.zones = buildArenaZones(store.center, store.settings.arenaRadiusM, store.zonePhase);
         }
         store.designatedCellId = pickDesignatedGridCell(store.grid, store.zonePhase)?.id || store.designatedCellId;
-        broadcastGameEvent({ type: 'zone_sync', id: store.user.id, zones: store.zones, zonePhase: store.zonePhase, designatedCellId: store.designatedCellId });
+        broadcastGameEvent({ type: 'zone_sync', id: myMatchId(), zones: store.zones, zonePhase: store.zonePhase, designatedCellId: store.designatedCellId });
         showInteractivePopup({ title: 'Exam Grid Shifted!', message: `New Designated Spot: ${store.designatedCellId}`, icon: '🗺️', variant: 'volt', sound: 'sonar' });
       }
     }
@@ -1388,19 +1471,22 @@ function gameTick() {
         const r = store.settings.arenaRadiusM || 220;
         if (isFinal20 && store.secLeft % 180 === 0) {
           store.gate = { pos: spawnInsideCircle(store.center, r, 18), ttl: 30, lastHope: true };
-          broadcastGameEvent({ type: 'gate_open', id: store.user.id, gate: store.gate });
+          broadcastGameEvent({ type: 'gate_open', id: myMatchId(), gate: store.gate });
         } else if (!isFinal20 && store.secLeft < store.totalSec && store.secLeft % 360 === 0) {
           store.gate = { pos: spawnInsideCircle(store.center, r, 18), ttl: 30, lastHope: false };
-          broadcastGameEvent({ type: 'gate_open', id: store.user.id, gate: store.gate });
+          broadcastGameEvent({ type: 'gate_open', id: myMatchId(), gate: store.gate });
         }
       }
     }
 
     if (store.secLeft % 3 === 0) {
       broadcastGameEvent({
-        type: 'state_sync', id: store.user.id, secLeft: store.secLeft,
-        nextCoinSec: store.nextCoinSec, zones: store.zones, designatedCellId: store.designatedCellId,
-        coins: store.coins, gate: store.gate, players: store.players
+        type: 'state_sync', id: myMatchId(), matchId: store.matchId, prepLeft: store.prepLeft,
+        secLeft: store.secLeft, nextCoinSec: store.nextCoinSec, nextLootSec: store.nextLootSec,
+        zones: store.zones, designatedCellId: store.designatedCellId, teamScores: store.teamScores,
+        safeZoneRadiusM: store.safeZoneRadiusM, globalShutdownUntilTs: store.globalShutdownUntilTs,
+        globalShutdownBy: store.globalShutdownBy, coins: store.coins, lootCrates: store.lootCrates,
+        gate: store.gate, players: store.players
       });
     }
   } else {
@@ -1412,14 +1498,14 @@ function gameTick() {
   if (store.gate) { store.gate.ttl--; if (store.gate.ttl <= 0) { store.gate = null; store.toastText = '30s Exit Gate closed!'; } }
   if (store.owPing) { store.owPing.ttl--; if (store.owPing.ttl <= 0) store.owPing = null; }
 
-  const me = store.players.find((p) => p.id === store.user.id);
+  const me = store.players.find((p) => p.id === myMatchId());
   if (me && me.role !== 'shade' && me.role !== 'overwatch' && me.role !== 'captured' && me.role !== 'escaped') {
     const myZone = getPlayerZone(me.pos, store.zones);
     if (myZone?.state === ZONE_TYPES.STORM) {
       store.stormExposureSec++;
       if (store.stormExposureSec >= 10 && store.stormExposureSec % 4 === 0) {
         me.lightOn = true; store.lightOn = true;
-        broadcastGameEvent({ type: 'pos', id: store.user.id, pos: me.pos, accuracy: me.accuracy, heading: me.heading, pocket: me.pocket, vaulted: me.vaulted, lightOn: true, role: me.role, stateSeq: me.stateSeq || 0 });
+        broadcastGameEvent({ type: 'pos', id: myMatchId(), pos: me.pos, accuracy: me.accuracy, heading: me.heading, pocket: me.pocket, vaulted: me.vaulted, lightOn: true, role: me.role, stateSeq: me.stateSeq || 0 });
         showInteractivePopup({ title: 'STORM EXPOSURE!', message: 'Exit the Red Storm sector — signal revealed!', icon: '⚡', variant: 'crimson', sound: 'alert' });
       }
     } else store.stormExposureSec = 0;
@@ -1435,13 +1521,13 @@ function gameTick() {
     if (store.settings.gameMode === 'cote_y3v3' && store.grid && store.designatedCellId) {
       const myCell = getGridCellForPos(me.pos, store.grid);
       if (myCell?.id === store.designatedCellId) {
-        store.spotHoldSec++;
+        store.spotHoldSec += (me.isVip ? 2 : 1);
         if (store.spotHoldSec >= 8) {
           store.spotHoldSec = 0;
           awardSpotCapture({ scores: store.teamScores, team: me.team, pts: 50 });
           store.zonePhase = (store.zonePhase + 1) % 4;
           store.designatedCellId = pickDesignatedGridCell(store.grid, store.zonePhase)?.id || store.designatedCellId;
-          broadcastGameEvent({ type: 'y3_spot', id: store.user.id, team: me.team, scores: store.teamScores, designatedCellId: store.designatedCellId });
+          broadcastGameEvent({ type: 'y3_spot', id: myMatchId(), team: me.team, scores: store.teamScores, designatedCellId: store.designatedCellId });
           showInteractivePopup({ title: `SPOT CAPTURED (+50 PTS)`, message: `Class ${me.team}: ${store.teamScores[me.team]} pts`, icon: '★', variant: 'volt', sound: 'vault' });
         }
       } else {
@@ -1530,46 +1616,47 @@ export function getNearestTarget(me) {
 }
 
 export function renderMap() {
-  const me = store.players.find((p) => p.id === store.user?.id);
+  const me = store.players.find((p) => p.id === myMatchId());
   if (!me) return;
   const isOw = me.role === 'overwatch';
   const isShade = me.role === 'shade';
-  const hiddenDark = !isOw && !isShade && !store.lightOn;
+  const hiddenDark = !isOw && !isShade && !store.lightOn && store.settings.gameMode !== 'coin_keep' && store.settings.gameMode !== 'pubg_royale';
   const now = Date.now();
-
   const activeWeapon = WEAPONS[me.weaponId || 'carbine'] || WEAPONS.carbine;
 
-  mapEngine.renderEntities({
-    me,
-    players: store.players,
-    vaults: store.vaults,
-    coins: store.coins,
-    gate: store.gate,
-    owPing: store.owPing,
-    zones: store.zones,
-    grid: store.grid,
-    designatedCellId: store.designatedCellId,
-    decoys: store.decoys,
-    lootCrates: store.lootCrates,
-    gameMode: store.settings.gameMode,
-    globalShutdown: now < store.globalShutdownUntilTs,
-    radarReveal: now < store.radarRevealUntilTs,
-    safeZoneRadiusM: store.safeZoneRadiusM,
-    aimHeadingDeg: store.aimHeadingDeg,
-    aimRangeM: activeWeapon.rangeM,
-    aimHalfConeDeg: activeWeapon.halfConeDeg,
-    showGrid: store.showGridOverlay,
-    revealAllScan: now < store.mastermindScanUntilTs,
-    jammed: now < store.jamUntilTs,
-    nearestTarget: getNearestTarget(me),
-    hiddenDark,
-    accuracyM: store.myGps.accuracy,
-    headingDeg: store.myGps.heading
-  });
+  try {
+    mapEngine.renderEntities({
+      me,
+      players: store.players,
+      vaults: store.vaults,
+      coins: store.coins,
+      gate: store.gate,
+      owPing: store.owPing,
+      zones: store.zones,
+      grid: store.grid,
+      designatedCellId: store.designatedCellId,
+      decoys: store.decoys,
+      lootCrates: store.lootCrates,
+      gameMode: store.settings.gameMode,
+      globalShutdown: now < store.globalShutdownUntilTs,
+      radarReveal: now < store.radarRevealUntilTs,
+      safeZoneRadiusM: store.safeZoneRadiusM,
+      aimHeadingDeg: store.aimHeadingDeg,
+      aimRangeM: activeWeapon.rangeM,
+      aimHalfConeDeg: activeWeapon.halfConeDeg,
+      showGrid: store.showGridOverlay,
+      revealAllScan: now < store.mastermindScanUntilTs,
+      jammed: now < store.jamUntilTs,
+      nearestTarget: getNearestTarget(me),
+      hiddenDark,
+      accuracyM: store.myGps.accuracy,
+      headingDeg: store.myGps.heading
+    });
+  } catch { /* keep game tick alive even if map tiles fail */ }
 }
 
 export async function triggerFinish(outcome) {
-  const me = store.players.find((p) => p.id === store.user.id);
+  const me = store.players.find((p) => p.id === myMatchId());
   const shade = store.players.find((p) => p.role === 'shade');
   store.certInfo = {
     gameName: APP_CONFIG.GAME_NAME,
@@ -1596,21 +1683,34 @@ export async function drawCertToCanvas(canvasEl) {
 }
 
 export function leaveCurrentRoom(reason = 'manual') {
-  if (stopCompassFn) { stopCompassFn(); stopCompassFn = null; }
-  if (store.tickHandle) { clearInterval(store.tickHandle); store.tickHandle = null; }
-  if (store.prepHandle) { clearInterval(store.prepHandle); store.prepHandle = null; }
-  if (store.botHandle) { clearInterval(store.botHandle); store.botHandle = null; }
-  if (store.watchId && navigator.geolocation) { navigator.geolocation.clearWatch(store.watchId); store.watchId = null; }
-  if (store.lobbyWatchId && navigator.geolocation) { navigator.geolocation.clearWatch(store.lobbyWatchId); store.lobbyWatchId = null; }
-  stopGpsWatchdogLoop();
-  releaseWakeLock();
+  try {
+    if (stopCompassFn) { stopCompassFn(); stopCompassFn = null; }
+    if (store.tickHandle) { clearInterval(store.tickHandle); store.tickHandle = null; }
+    if (store.prepHandle) { clearInterval(store.prepHandle); store.prepHandle = null; }
+    if (store.lobbySyncHandle) { clearInterval(store.lobbySyncHandle); store.lobbySyncHandle = null; }
+    if (store.botHandle) { clearInterval(store.botHandle); store.botHandle = null; }
+    if (store.watchId && navigator.geolocation) { navigator.geolocation.clearWatch(store.watchId); store.watchId = null; }
+    if (store.lobbyWatchId && navigator.geolocation) { navigator.geolocation.clearWatch(store.lobbyWatchId); store.lobbyWatchId = null; }
+    stopGpsWatchdogLoop();
+    releaseWakeLock();
+  } catch { /* ignore cleanup error */ }
 
-  if (store.channel) {
-    broadcastGameEvent({ type: 'player_left', id: store.user?.id, name: store.user?.name });
-    disconnectRoomRealtime();
+  try {
+    if (store.channel) {
+      broadcastGameEvent({ type: 'player_left', id: myMatchId(), name: store.user?.name });
+      disconnectRoomRealtime();
+    }
+  } catch { /* ignore network cleanup error */ }
+
+  try { mapEngine.clearAll(); } catch { /* ignore */ }
+  clearActiveRoomCookie();
+  if (typeof window !== 'undefined' && window.location.search.includes('room=')) {
+    try { window.history.replaceState({}, '', window.location.pathname); } catch { /* ignore */ }
   }
 
-  clearActiveRoomCookie();
+  store.roomCode = '';
+  store.roster = [];
+  store.lobbyChat = [];
   store.activeModal = null;
   resetMatchRuntime();
   setScreen('hubScreen');
@@ -1628,7 +1728,7 @@ export function adminSpawnBonusCoin() {
   if (!store.user?.isAdmin || !store.matchId) return;
   const coin = { id: Date.now(), pos: offsetLatLng(store.center, (Math.random() - 0.5) * 80, (Math.random() - 0.5) * 80) };
   store.coins.push(coin);
-  broadcastGameEvent({ type: 'coin_spawn', id: store.user.id, coin });
+  broadcastGameEvent({ type: 'coin_spawn', id: myMatchId(), coin });
   renderMap(); notifyStore();
   showInteractivePopup({ title: 'Admin: Coin Spawned!', icon: '👑', variant: 'volt' });
 }
@@ -1636,7 +1736,7 @@ export function adminSpawnBonusCoin() {
 export function adminOpenGateNow() {
   if (!store.user?.isAdmin || !store.matchId) return;
   store.gate = { pos: offsetLatLng(store.center, 40, 40), ttl: 30, lastHope: false };
-  broadcastGameEvent({ type: 'gate_open', id: store.user.id, gate: store.gate });
+  broadcastGameEvent({ type: 'gate_open', id: myMatchId(), gate: store.gate });
   renderMap(); notifyStore();
 }
 
@@ -1645,13 +1745,13 @@ export function adminRotateZonesNow() {
   store.zonePhase = (store.zonePhase + 1) % 4;
   if (store.settings.zoneComplexity) store.zones = buildArenaZones(store.center, store.settings.arenaRadiusM, store.zonePhase);
   store.designatedCellId = pickDesignatedGridCell(store.grid, store.zonePhase)?.id || store.designatedCellId;
-  broadcastGameEvent({ type: 'zone_sync', id: store.user.id, zones: store.zones, zonePhase: store.zonePhase, designatedCellId: store.designatedCellId });
+  broadcastGameEvent({ type: 'zone_sync', id: myMatchId(), zones: store.zones, zonePhase: store.zonePhase, designatedCellId: store.designatedCellId });
   renderMap(); notifyStore();
 }
 
 export function adminSkipPrepNow() {
-  if (!store.user?.isAdmin || !store.prepHandle) return;
-  broadcastGameEvent({ type: 'countdown_skip', id: store.user.id, matchId: store.matchId });
+  if (!store.user?.isAdmin || (store.prepLeft <= 0 && !store.prepHandle)) return;
+  broadcastGameEvent({ type: 'countdown_skip', id: myMatchId(), matchId: store.matchId });
   finishCountdownAndStart(true);
   setModal(null);
 }

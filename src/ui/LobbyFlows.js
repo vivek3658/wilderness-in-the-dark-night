@@ -7,9 +7,11 @@ import { ICONS } from '../components/icons.js';
 import { buildInviteUrl, copyTextSafely, decodeQrFromImageFile } from '../components/qrModal.js';
 import {
   T,
+  myMatchId,
   setScreen,
   setModal,
   updateSettings,
+  setExamPreference,
   createLobbyAndEnter,
   joinLobbyRoom,
   calibrateNearHost,
@@ -22,6 +24,9 @@ export function SetupLobbyScreen() {
   const s = useStore();
   const cfg = s.settings;
   const isCoinKeep = cfg.gameMode === 'coin_keep';
+  const isY3V3 = cfg.gameMode === 'cote_y3v3';
+  const durPresets = isY3V3 ? [10, 15, 20, 30] : [10, 20, 30, 45, 60];
+  const maxDur = isY3V3 ? 30 : 120;
 
   return html`
     <section className="screen active" id="setupLobbyScreen">
@@ -66,17 +71,17 @@ export function SetupLobbyScreen() {
             `)}
           </div>
           <div className="chip-grid">
-            ${[10, 20, 30, 45, 60].map((m) => html`
+            ${durPresets.map((m) => html`
               <button key=${m} type="button" className=${`chip ${cfg.durationMins === m ? 'on' : ''}`} onClick=${() => updateSettings({ durationMins: m })}>
                 ${m}m
               </button>
             `)}
           </div>
           <div className="chat-input-row">
-            <input className="inp" type="number" min=${3} max=${120} value=${cfg.durationMins} onInput=${(e) => {
+            <input className="inp" type="number" min=${3} max=${maxDur} value=${cfg.durationMins} onInput=${(e) => {
               const v = Number(e.target.value);
-              if (Number.isFinite(v) && v >= 3 && v <= 120) updateSettings({ durationMins: Math.round(v) });
-            }} placeholder="Custom minutes (3-120)" />
+              if (Number.isFinite(v) && v >= 3 && v <= maxDur) updateSettings({ durationMins: Math.round(v) });
+            }} placeholder=${`Custom minutes (3-${maxDur})`} />
             <div className="chip-grid">
               ${[[20, '20'], [50, '50'], [100, '100']].map(([cap, lbl]) => html`
                 <button key=${cap} type="button" className=${`chip ${cfg.maxCap === cap ? 'on' : ''}`} onClick=${() => updateSettings({ maxCap: cap })}>
@@ -261,8 +266,10 @@ export function LobbyScreen() {
   }, [s.lobbyChat.length]);
 
   const acc = s.myGps.accuracy;
-  const hostEntry = s.roster.find((p) => p.isHost && p.id !== s.user?.id);
+  const myId = myMatchId();
+  const hostEntry = s.roster.find((p) => p.isHost && p.id !== myId && p.clientId !== s.clientId);
   const cfg = s.settings;
+  const isY3V3 = cfg.gameMode === 'cote_y3v3';
 
   let gpsBannerCls = 'gps-banner';
   let gpsBannerTxt = 'Acquiring GPS lock... Keep Location ON (15s watchdog active).';
@@ -303,7 +310,7 @@ export function LobbyScreen() {
         <div className="card">
           <div className="field-label">
             <span>${T('lblTerrain')}</span>
-            <span>${cfg.gameMode === 'coin_keep' ? `${cfg.coinCount} Coin Winner(s)` : (s.roster.length >= 4 ? 'Mastermind Unlocked!' : '4+ unlocks Mastermind')}</span>
+            <span>${isY3V3 ? (s.roster.length >= 6 ? 'Commander Unlocked!' : '6+ unlocks Commander') : cfg.gameMode === 'coin_keep' ? `${cfg.coinCount} Coin Winner(s)` : (s.roster.length >= 4 ? 'Mastermind Unlocked!' : '4+ unlocks Mastermind')}</span>
           </div>
           <div className="settings-summary">
             <span className="summary-pill">Mode: <strong>${cfg.gameMode === 'coin_keep' ? 'Coin Keep' : cfg.gameMode.toUpperCase()}</strong></span>
@@ -328,17 +335,49 @@ export function LobbyScreen() {
           </div>
         </div>
 
+        ${isY3V3 && html`
+          <div className="card" style=${{ borderColor: 'rgba(139,92,246,0.45)' }}>
+            <div className="field-label">
+              <span>COTE Y3V3 Squad &amp; Role Election</span>
+              <span>Team &amp; VIP/Guard Pick</span>
+            </div>
+            <div className="chip-grid">
+              ${[['AUTO', 'Auto Balance'], ['A', 'Class A'], ['B', 'Class B']].map(([teamVal, lbl]) => html`
+                <button key=${teamVal} type="button" className=${`chip ${s.preferredTeam === teamVal ? 'on' : ''}`} onClick=${() => setExamPreference({ team: teamVal })}>
+                  ${lbl}
+                </button>
+              `)}
+            </div>
+            <div className="chip-grid">
+              ${[
+                ['AUTO', 'Auto Role'],
+                ['vip', '★ VIP Leader'],
+                ['guard', '🛡️ Bodyguard'],
+                ['commander', '📡 Commander (6+)'],
+                ['agent', '🎯 Field Agent']
+              ].map(([roleVal, lbl]) => html`
+                <button key=${roleVal} type="button" className=${`chip ${s.preferredExamRole === roleVal ? 'on' : ''}`} onClick=${() => setExamPreference({ role: roleVal })}>
+                  ${lbl}
+                </button>
+              `)}
+            </div>
+          </div>
+        `}
+
         <div className="card">
           <div className="field-label"><span>${T('lblRoster')}</span><span>${s.roster.length}/${cfg.maxCap}</span></div>
           <div className="roster-grid">
             ${s.roster.map((p) => {
               const badge = formatAccuracyBadge(p.accuracy, p.calibrated);
+              const examTag = isY3V3
+                ? ` · ${p.preferredTeam && p.preferredTeam !== 'AUTO' ? `Class ${p.preferredTeam}` : 'Auto'}${p.preferredExamRole && p.preferredExamRole !== 'AUTO' ? ` (${p.preferredExamRole.toUpperCase()})` : ''}`
+                : '';
               return html`
-                <div key=${p.id} className="roster-card">
+                <div key=${p.clientId || p.id} className="roster-card">
                   ${p.avatar ? html`<img src=${p.avatar} alt=${p.name} />` : html`<div className="roster-fallback">${(p.name || 'P')[0].toUpperCase()}</div>`}
                   <div className="roster-info">
                     <div className="roster-name">${p.name}${p.isHost ? ' ★' : ''}${p.isAdmin ? ' 👑' : ''}</div>
-                    <div className="roster-gps">${badge.text}</div>
+                    <div className="roster-gps">${badge.text}${examTag}</div>
                   </div>
                 </div>
               `;
@@ -352,8 +391,8 @@ export function LobbyScreen() {
             ${!s.lobbyChat.length
               ? html`<div className="chat-empty">No messages yet. Coordinate before starting!</div>`
               : s.lobbyChat.map((m) => html`
-                  <div key=${m.id} className=${`chat-msg ${m.senderId === s.user?.id ? 'me' : ''}`}>
-                    <div className="chat-meta">${m.senderId === s.user?.id ? 'You' : m.senderName}</div>
+                  <div key=${m.id} className=${`chat-msg ${m.senderId === myId ? 'me' : ''}`}>
+                    <div className="chat-meta">${m.senderId === myId ? 'You' : m.senderName}</div>
                     <div className="chat-bubble">${m.text}</div>
                   </div>
                 `)
