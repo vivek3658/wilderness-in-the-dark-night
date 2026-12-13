@@ -393,6 +393,7 @@
 .map-pill-label.crimson { background: var(--crimson); color: #ffffff; border-color: var(--crimson); }
 .map-pill-label.indigo { background: #9333ea; color: #ffffff; border-color: #c084fc; }
 .map-pill-label.amber { background: #d97706; color: #ffffff; border-color: #fbbf24; }
+.map-pill-label.cyan { background: #0284c7; color: #ffffff; border-color: #38bdf8; }
 
 .puck-25d { position: relative; width: 24px; height: 24px; display: flex; align-items: center; justify-content: center; }
 .puck-shadow { position: absolute; bottom: -2px; width: 22px; height: 8px; border-radius: 50%; background: rgba(0, 0, 0, 0.65); filter: blur(1.5px); }
@@ -400,10 +401,38 @@
 .puck-cone.volt { border-color: var(--volt); }
 .puck-cone.crimson { border-color: var(--crimson); }
 .puck-cone.indigo { border-color: #c084fc; }
+.puck-cone.amber { border-color: #fbbf24; }
+.puck-cone.cyan { border-color: #38bdf8; }
 .puck-core { position: relative; width: 16px; height: 16px; border-radius: 50%; background: #ffffff; border: 3px solid #141824; box-shadow: 0 4px 10px rgba(0, 0, 0, 0.7); }
 .puck-core.volt { background: var(--volt); }
 .puck-core.crimson { background: var(--crimson); }
 .puck-core.indigo { background: #a855f7; }
+.puck-core.amber { background: #f59e0b; }
+.puck-core.cyan { background: #38bdf8; }
+
+/* Real-Time Ballistic Aim Bar for PUBG Nightzone Mode */
+.aim-control-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: var(--bg);
+  border: 1px solid rgba(245, 158, 11, 0.4);
+  border-radius: 10px;
+  padding: 6px 10px;
+}
+.aim-control-bar input[type="range"] {
+  flex: 1;
+  accent-color: #f59e0b;
+  cursor: pointer;
+}
+.aim-deg-readout {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.72rem;
+  font-weight: 800;
+  color: #fbbf24;
+  min-width: 58px;
+  text-align: right;
+}
 
 .modal-overlay {
   position: absolute;

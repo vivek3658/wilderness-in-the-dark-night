@@ -3,13 +3,14 @@
 import { APP_CONFIG } from '../config.js';
 import { store, notifyStore, resetMatchRuntime } from '../state/store.js';
 import { I18N } from '../i18n/translations.js';
-import { haversineM, offsetLatLng, bearingDeg, compassDirection } from '../utils/geo.js';
+import { haversineM, offsetLatLng, bearingDeg, compassDirection, spawnInsideCircle, clampPosToRadius } from '../utils/geo.js';
 import {
   GAME_MODES,
   isValidRoomCode,
   normalizeRoomCode,
   generateRoomCode,
   sanitizeSettings,
+  validateLobbyStart,
   assignMatchRoles,
   findNearestCaptureTarget,
   findNearestStealTarget,
@@ -41,6 +42,17 @@ import {
   rollRandomLootAbility,
   evaluateCoinKeepOutcome
 } from '../utils/coin-keep.js';
+import {
+  assignExamTeams,
+  applyExamElimination,
+  awardSpotCapture,
+  evaluateExamOutcome
+} from '../utils/team-exam.js';
+import {
+  WEAPONS,
+  resolveBallisticShot,
+  computeNextSafeZone
+} from '../utils/ballistics.js';
 import { GpsPrecisionFilter, GpsOffWatchdog } from '../services/gps.js';
 import { sfx } from '../services/audio.js';
 import {
@@ -364,52 +376,88 @@ export function sendGameChat(text) {
 
 export function startMatchByHost(onError) {
   if (!store.isHost) return;
-  const isSoloDrill = store.settings.gameMode === 'solo_drill';
-  if (!isSoloDrill && store.roster.length < 2) {
-    onError?.('Minimum 2 players required in lobby to start (or use Shadow Radar Drill for solo).');
+  const check = validateLobbyStart(store.roster, store.settings);
+  if (!check.ok) {
+    onError?.(check.error);
     return;
   }
   onError?.('');
 
   const launch = (centerCoords) => {
     store.center = centerCoords;
-    const assigned = assignMatchRoles(store.roster, Math.random, { allowSolo: isSoloDrill, gameMode: store.settings.gameMode });
-    const matchId = `${store.roomCode}-${Date.now()}`;
-    const r = store.settings.arenaRadiusM || 220;
-    const vaultSpread = Math.round(r * 0.45);
-    const coinSpread = Math.round(r * 0.3);
+    const isSoloDrill = store.settings.gameMode === 'solo_drill';
+    const isCoinKeep = store.settings.gameMode === 'coin_keep';
+    const isY3V3 = store.settings.gameMode === 'cote_y3v3';
+    const isPubg = store.settings.gameMode === 'pubg_royale';
 
+    const r = store.settings.arenaRadiusM || 220;
     const grid = buildTacticalGrid(store.center, r, 6);
     const designated = pickDesignatedGridCell(grid, 0);
     const zones = store.settings.zoneComplexity ? buildArenaZones(store.center, r, 0) : [];
-    const isCoinKeep = store.settings.gameMode === 'coin_keep';
-    const vaults = isCoinKeep ? [] : [
-      { id: 'A', pos: offsetLatLng(store.center, -vaultSpread, Math.round(vaultSpread * 0.55)) },
-      { id: 'B', pos: offsetLatLng(store.center, vaultSpread, -Math.round(vaultSpread * 0.55)) }
-    ];
-    const coins = isCoinKeep ? [] : [
-      { id: 1, pos: zones.length ? pickSurgeSpawnPoint(store.center, r, zones) : offsetLatLng(store.center, coinSpread, coinSpread) },
-      { id: 2, pos: offsetLatLng(store.center, -coinSpread, -coinSpread) }
+
+    // Fixed-zone clamped Vaults (strictly inside arenaRadiusM!)
+    const vaultDist = Math.round(r * 0.52);
+    const vaults = (isCoinKeep || isY3V3 || isPubg) ? [] : [
+      { id: 'A', pos: clampPosToRadius(store.center, offsetLatLng(store.center, -vaultDist, Math.round(vaultDist * 0.4)), r - 18) },
+      { id: 'B', pos: clampPosToRadius(store.center, offsetLatLng(store.center, vaultDist, -Math.round(vaultDist * 0.4)), r - 18) }
     ];
 
+    const coins = (isCoinKeep || isY3V3 || isPubg) ? [] : [
+      { id: 1, pos: zones.length ? pickSurgeSpawnPoint(store.center, r, zones) : spawnInsideCircle(store.center, r, 15) },
+      { id: 2, pos: spawnInsideCircle(store.center, r, 15) }
+    ];
+
+    const lootCrates = isPubg
+      ? [
+          { id: 101, kind: 'sniper', label: 'AWM SNIPER', pos: spawnInsideCircle(store.center, r, 20) },
+          { id: 102, kind: 'armor', label: 'ARMOR +50', pos: spawnInsideCircle(store.center, r, 20) },
+          { id: 103, kind: 'medkit', label: 'MEDKIT', pos: spawnInsideCircle(store.center, r, 20) }
+        ]
+      : [];
+
     const rosterMap = new Map(store.roster.map((p) => [p.id, p]));
-    let players = assigned.map((p, idx) => {
-      const rp = rosterMap.get(p.id);
-      const startPos = (rp?.pos && haversineM(store.center, rp.pos) <= r + 40)
-        ? rp.pos
-        : offsetLatLng(store.center, (idx % 2 === 0 ? 5 : -5), idx * 3);
-      return {
-        id: p.id, name: p.name, role: p.role, pos: startPos,
-        accuracy: rp?.accuracy || 10, heading: 0, pocket: 0, vaulted: 0, lightOn: true, stateSeq: 0,
-        hasCoin: false,
-        selfHideUsesLeft: store.settings.startSelfHideUses || 1,
-        selfHideCooldownUntil: 0,
-        gpsHiddenUntil: 0,
-        globalShutdownCharges: 0,
-        radarRevealCharges: 0,
-        stealBoostCharges: 0
-      };
-    });
+    let players = [];
+
+    if (isY3V3) {
+      const teamed = assignExamTeams(store.roster);
+      players = teamed.map((p, idx) => {
+        const rp = rosterMap.get(p.id);
+        const startPos = (rp?.pos && haversineM(store.center, rp.pos) <= r)
+          ? rp.pos
+          : spawnInsideCircle(store.center, Math.min(40, r * 0.4), 4);
+        return {
+          id: p.id, name: p.name, role: p.role, team: p.team, isVip: p.isVip,
+          pos: startPos, accuracy: rp?.accuracy || 10, heading: 0, pocket: 0, vaulted: 0, lightOn: true, stateSeq: 0
+        };
+      });
+    } else {
+      const assigned = assignMatchRoles(store.roster, Math.random, { allowSolo: isSoloDrill, gameMode: store.settings.gameMode });
+      players = assigned.map((p, idx) => {
+        const rp = rosterMap.get(p.id);
+        const startPos = (rp?.pos && haversineM(store.center, rp.pos) <= r)
+          ? rp.pos
+          : offsetLatLng(store.center, (idx % 2 === 0 ? 5 : -5), idx * 3);
+        return {
+          id: p.id, name: p.name, role: p.role, pos: startPos,
+          accuracy: rp?.accuracy || 10, heading: 0, pocket: 0, vaulted: 0, lightOn: true, stateSeq: 0,
+          hasCoin: false,
+          selfHideUsesLeft: store.settings.startSelfHideUses || 1,
+          selfHideCooldownUntil: 0,
+          gpsHiddenUntil: 0,
+          globalShutdownCharges: 0,
+          radarRevealCharges: 0,
+          stealBoostCharges: 0,
+          // PUBG Royale stats
+          hp: 100,
+          armor: 35,
+          weaponId: 'carbine',
+          ammo: WEAPONS.carbine.magSize,
+          medkits: 1,
+          kills: 0,
+          muzzleFlashUntil: 0
+        };
+      });
+    }
 
     if (isCoinKeep) {
       players = assignInitialCoinHolders(players, store.settings.coinCount || 1);
@@ -418,7 +466,7 @@ export function startMatchByHost(onError) {
     if (isSoloDrill && !players.some((p) => p.role === 'shade')) {
       players.push({
         id: 'bot-shade-1', name: 'Bot Shade', role: 'shade', isBot: true,
-        pos: offsetLatLng(store.center, Math.round(r * 0.55), 0),
+        pos: spawnInsideCircle(store.center, r * 0.65, 10),
         accuracy: 5, heading: 270, pocket: 0, vaulted: 0, lightOn: true, stateSeq: 0
       });
     }
@@ -434,6 +482,8 @@ export function startMatchByHost(onError) {
       zones,
       designatedCellId: designated?.id || null,
       coins,
+      lootCrates,
+      safeZoneRadiusM: r,
       players
     };
     beginSynchronizedCountdown(payload);
@@ -504,9 +554,11 @@ function beginSynchronizedCountdown(payload) {
   store.settings = sanitizeSettings(payload.settings);
   store.grid = buildTacticalGrid(store.center, store.settings.arenaRadiusM, 6);
   store.designatedCellId = payload.designatedCellId || pickDesignatedGridCell(store.grid, 0)?.id || null;
-  store.vaults = payload.vaults;
+  store.vaults = payload.vaults || [];
   store.zones = payload.zones || [];
-  store.coins = payload.coins;
+  store.coins = payload.coins || [];
+  store.lootCrates = payload.lootCrates || [];
+  store.safeZoneRadiusM = payload.safeZoneRadiusM || store.settings.arenaRadiusM;
   store.players = payload.players;
   store.totalSec = store.settings.durationMins * 60;
   store.secLeft = store.totalSec;
@@ -555,8 +607,47 @@ export function skipCountdownTimer() {
   finishCountdownAndStart(true);
 }
 
+export function setManualAimHeading(deg) {
+  store.useDeviceCompass = false;
+  store.aimHeadingDeg = ((Math.round(deg) % 360) + 360) % 360;
+  renderMap();
+  notifyStore();
+}
+
+export function toggleDeviceCompassAim() {
+  store.useDeviceCompass = !store.useDeviceCompass;
+  notifyStore();
+}
+
+function startCompassListener() {
+  if (typeof window === 'undefined') return;
+  const handler = (ev) => {
+    if (!store.useDeviceCompass || store.settings.gameMode !== 'pubg_royale') return;
+    let heading = null;
+    if (typeof ev.webkitCompassHeading === 'number') {
+      heading = ev.webkitCompassHeading;
+    } else if (typeof ev.alpha === 'number' && ev.absolute) {
+      heading = (360 - ev.alpha) % 360;
+    }
+    if (heading !== null && Number.isFinite(heading)) {
+      const rounded = Math.round(heading);
+      if (Math.abs(rounded - store.aimHeadingDeg) >= 2) {
+        store.aimHeadingDeg = rounded;
+        renderMap();
+        notifyStore();
+      }
+    }
+  };
+  window.addEventListener('deviceorientation', handler, true);
+  return () => window.removeEventListener('deviceorientation', handler, true);
+}
+
+let stopCompassFn = null;
+
 function startActiveGameplay() {
   startLiveGpsWatch();
+  if (stopCompassFn) stopCompassFn();
+  stopCompassFn = startCompassListener();
   if (store.tickHandle) clearInterval(store.tickHandle);
   store.tickHandle = setInterval(gameTick, 1000);
   if (store.botHandle) clearInterval(store.botHandle);
@@ -634,10 +725,28 @@ function onMyGpsUpdate(newPos) {
   me.heading = store.myGps.heading;
   if (store.followGps) mapEngine.focusOn(newPos);
 
-  if (store.settings.gameMode === 'coin_keep') {
-    // Mystery Loot Crate Pickup
+  const accurateEnough = store.myGps.calibrated || (store.myGps.accuracy <= (store.settings.maxAllowedAccuracyM || 45));
+
+  if (store.settings.gameMode === 'pubg_royale') {
     const lIdx = store.lootCrates.findIndex((lc) => haversineM(me.pos, lc.pos) <= APP_CONFIG.PICKUP_RADIUS_M + 4);
-    if (lIdx !== -1 && !store.tamperFlag) {
+    if (lIdx !== -1 && accurateEnough && !store.tamperFlag) {
+      const crate = store.lootCrates.splice(lIdx, 1)[0];
+      if (crate.kind === 'sniper' || crate.kind === 'smg') {
+        me.weaponId = crate.kind;
+        me.ammo = WEAPONS[crate.kind].magSize;
+        showInteractivePopup({ title: `EQUIPPED ${WEAPONS[crate.kind].name}`, message: `Range ${WEAPONS[crate.kind].rangeM}m`, icon: '🎯', variant: 'volt', sound: 'vault' });
+      } else if (crate.kind === 'armor') {
+        me.armor = Math.min(100, (me.armor || 0) + 50);
+        showInteractivePopup({ title: 'ARMOR +50 EQUIPPED', message: `Armor: ${me.armor}`, icon: '🛡️', variant: 'volt', sound: 'coin' });
+      } else {
+        me.medkits = (me.medkits || 0) + 1;
+        showInteractivePopup({ title: 'MEDKIT PICKED UP', message: `Medkits: ${me.medkits}`, icon: '➕', variant: 'volt', sound: 'coin' });
+      }
+      broadcastGameEvent({ type: 'ck_loot_taken', id: store.user.id, lootId: crate.id });
+    }
+  } else if (store.settings.gameMode === 'coin_keep') {
+    const lIdx = store.lootCrates.findIndex((lc) => haversineM(me.pos, lc.pos) <= APP_CONFIG.PICKUP_RADIUS_M + 4);
+    if (lIdx !== -1 && accurateEnough && !store.tamperFlag) {
       const takenLoot = store.lootCrates.splice(lIdx, 1)[0];
       const rolled = rollRandomLootAbility(me, store.settings.maxSelfHideUses || 3);
       vibrate([80, 40, 80]);
@@ -649,7 +758,7 @@ function onMyGpsUpdate(newPos) {
       broadcastGameEvent({ type: 'ck_loot_taken', id: store.user.id, lootId: takenLoot.id });
       persistMatchToCookies();
     }
-  } else if (me.role !== 'shade' && !store.tamperFlag) {
+  } else if (me.role !== 'shade' && store.settings.gameMode !== 'cote_y3v3' && accurateEnough && !store.tamperFlag) {
     const pickupRad = APP_CONFIG.PICKUP_RADIUS_M + (store.settings.gpsMode === 'tolerant' ? 6 : 0);
     const cIdx = store.coins.findIndex((c) => haversineM(me.pos, c.pos) <= pickupRad);
     if (cIdx !== -1) {
@@ -748,6 +857,119 @@ export function handleMapClick(clickedPos) {
 export function performGameAction(slotIdx) {
   const me = store.players.find((p) => p.id === store.user?.id);
   if (!me) return;
+
+  if (store.settings.gameMode === 'pubg_royale') {
+    const now = Date.now();
+    const weapon = WEAPONS[me.weaponId || 'carbine'] || WEAPONS.carbine;
+    if (slotIdx === 0) {
+      // Real-Time Directional Long-Range Shot (NO click-on-person!)
+      if (now - store.lastShotAt < weapon.cooldownMs) return;
+      if ((me.ammo || 0) <= 0) {
+        me.ammo = weapon.magSize;
+        store.toastText = `Reloaded ${weapon.name}!`;
+        sfx.click();
+        notifyStore();
+        return;
+      }
+      store.lastShotAt = now;
+      me.ammo -= 1;
+      mapEngine.flashTracer(me.pos, store.aimHeadingDeg, weapon.rangeM);
+      sfx.alert();
+      const res = resolveBallisticShot({
+        shooter: me,
+        players: store.players,
+        aimHeadingDeg: store.aimHeadingDeg,
+        weapon,
+        now
+      });
+      broadcastGameEvent({
+        type: 'pubg_shot',
+        id: store.user.id,
+        origin: me.pos,
+        aimHeadingDeg: store.aimHeadingDeg,
+        rangeM: weapon.rangeM,
+        hit: res.hit,
+        targetId: res.target?.id || null,
+        damage: res.damage || 0,
+        eliminated: Boolean(res.eliminated),
+        shooterBearing: res.shooterBearingFromTarget || 0
+      });
+      if (res.hit) {
+        vibrate([70, 30, 70]);
+        showInteractivePopup({
+          title: res.eliminated ? `ELIMINATED ${res.target.name}!` : `HIT ${res.target.name} (-${res.damage} HP)`,
+          message: `${res.distM}m · Error ${res.angleErrDeg}°`,
+          icon: '🎯', variant: 'volt', sound: 'capture'
+        });
+        if (store.players.filter((p) => p.role !== 'captured' && (p.hp ?? 100) > 0).length <= 1) {
+          triggerFinish('ESCAPED');
+        }
+      } else {
+        store.toastText = `Shot missed along ${store.aimHeadingDeg}° (${weapon.rangeM}m). Muzzle flash exposed!`;
+      }
+      renderMap(); notifyStore();
+    } else if (slotIdx === 1) {
+      // Tactical Radar Pulse (6s)
+      if (store.sonarCd > 0) return;
+      store.sonarCd = 16;
+      sfx.sonar();
+      mapEngine.pulseSonar(me.pos, 110);
+      store.radarRevealUntilTs = now + 4000;
+      showInteractivePopup({ title: 'TACTICAL SCAN (4s)', message: 'Nearby signatures swept.', icon: '📡', variant: 'volt' });
+      renderMap(); notifyStore();
+    } else if (slotIdx === 2) {
+      // Use Medkit (+45 HP) or Reload
+      if ((me.medkits || 0) > 0 && (me.hp ?? 100) < 100) {
+        me.medkits -= 1;
+        me.hp = Math.min(100, (me.hp ?? 100) + 45);
+        sfx.vault();
+        showInteractivePopup({ title: 'MEDKIT APPLIED', message: `HP restored to ${me.hp}`, icon: '➕', variant: 'volt' });
+      } else {
+        me.ammo = weapon.magSize;
+        sfx.click();
+        store.toastText = `Reloaded ${weapon.name} (${me.ammo} rounds)`;
+      }
+      notifyStore();
+    }
+    return;
+  }
+
+  if (store.settings.gameMode === 'cote_y3v3') {
+    if (slotIdx === 0) {
+      store.lightOn = !store.lightOn; me.lightOn = store.lightOn; sfx.click();
+      broadcastGameEvent({ type: 'pos', id: store.user.id, pos: me.pos, pocket: 0, vaulted: 0, lightOn: me.lightOn, role: me.role, stateSeq: me.stateSeq || 0 });
+      renderMap(); notifyStore();
+    } else if (slotIdx === 1) {
+      // Tag Rival Squad Member
+      const enemy = store.players.find((p) =>
+        p.id !== me.id && p.team !== me.team && p.role !== 'captured' && haversineM(me.pos, p.pos) <= 16
+      );
+      if (!enemy) return;
+      const res = applyExamElimination({ players: store.players, scores: store.teamScores, attackerId: me.id, victimId: enemy.id });
+      if (res.ok) {
+        broadcastGameEvent({ type: 'y3_tag', id: store.user.id, victimId: enemy.id, scores: store.teamScores });
+        showInteractivePopup({ title: `TAGGED ${enemy.name} (+${res.pts} PTS)`, message: res.wasVip ? 'VIP LEADER ELIMINATED!' : `Team ${me.team}: ${store.teamScores[me.team]} pts`, icon: '🎯', variant: 'volt', sound: 'capture' });
+        renderMap(); notifyStore();
+      }
+    } else if (slotIdx === 2) {
+      if (store.sonarCd > 0) return;
+      store.sonarCd = 15;
+      sfx.sonar();
+      mapEngine.pulseSonar(me.pos, 95);
+      store.radarRevealUntilTs = Date.now() + 5000;
+      renderMap(); notifyStore();
+    }
+    return;
+  }
+
+  if (store.settings.gameMode === 'pubg_royale') {
+    return { pos: store.center, dist: haversineM(me.pos, store.center), arrow: compassDirection(bearingDeg(me.pos, store.center)), label: `Safe Center (${store.safeZoneRadiusM}m)` };
+  }
+
+  if (store.settings.gameMode === 'cote_y3v3' && store.grid && store.designatedCellId) {
+    const spot = store.grid.cells.find((c) => c.id === store.designatedCellId);
+    if (spot) return { pos: spot.center, dist: haversineM(me.pos, spot.center), arrow: compassDirection(bearingDeg(me.pos, spot.center)), label: `Spot ${spot.id}` };
+  }
 
   if (store.settings.gameMode === 'coin_keep') {
     const now = Date.now();
@@ -936,6 +1158,58 @@ function handleRemoteEvent(payload) {
     store.jamUntilTs = Date.now() + (payload.durationMs || 10000);
     showInteractivePopup({ title: 'RADAR JAMMED!', message: 'Mastermind scrambled navigation lines for 10s!', icon: '⚡', variant: 'crimson', sound: 'alert' });
     renderMap(); notifyStore();
+  } else if (payload.type === 'pubg_shot') {
+    const shooter = store.players.find((p) => p.id === payload.id);
+    if (shooter) shooter.muzzleFlashUntil = Date.now() + 4000;
+    if (payload.origin) mapEngine.flashTracer(payload.origin, payload.aimHeadingDeg, payload.rangeM || 85);
+    if (payload.hit && payload.targetId === store.user.id) {
+      const me = store.players.find((p) => p.id === store.user.id);
+      if (me) {
+        let rem = payload.damage || 30;
+        if ((me.armor || 0) > 0) {
+          const abs = Math.min(me.armor, Math.ceil(rem * 0.55));
+          me.armor -= abs;
+          rem -= abs;
+        }
+        me.hp = Math.max(0, (me.hp ?? 100) - rem);
+        vibrate([120, 60, 120]);
+        if (me.hp <= 0) {
+          me.role = 'captured';
+          triggerFinish('CAPTURED');
+        } else {
+          showInteractivePopup({
+            title: `TAKING FIRE (-${payload.damage} DMG)`,
+            message: `Shot from ${compassDirection(payload.shooterBearing || 0)} (${payload.shooterBearing || 0}°)! HP: ${me.hp}`,
+            icon: '⚠️', variant: 'crimson', sound: 'alert'
+          });
+        }
+      }
+    } else if (payload.hit && payload.eliminated) {
+      const v = store.players.find((p) => p.id === payload.targetId);
+      if (v) { v.hp = 0; v.role = 'captured'; }
+      const alive = store.players.filter((p) => p.role !== 'captured' && (p.hp ?? 100) > 0);
+      if (alive.length === 1 && alive[0].id === store.user.id) triggerFinish('ESCAPED');
+    }
+    renderMap(); notifyStore();
+  } else if (payload.type === 'pubg_shrink') {
+    store.safeZoneRadiusM = payload.safeZoneRadiusM;
+    showInteractivePopup({ title: 'BLUE ZONE SHRINKING', message: `Safe radius now ${payload.safeZoneRadiusM}m`, icon: '⚠️', variant: 'crimson', sound: 'alert' });
+    renderMap(); notifyStore();
+  } else if (payload.type === 'y3_tag') {
+    if (payload.scores) store.teamScores = payload.scores;
+    const victim = store.players.find((p) => p.id === payload.victimId);
+    if (victim) victim.role = 'captured';
+    if (payload.victimId === store.user.id) {
+      triggerFinish('CAPTURED');
+    } else if (victim) {
+      showInteractivePopup({ title: `${victim.name} Tagged!`, message: `Class A ${store.teamScores.A} · Class B ${store.teamScores.B}`, icon: '🎯', variant: 'info', sound: 'capture' });
+    }
+    renderMap(); notifyStore();
+  } else if (payload.type === 'y3_spot') {
+    if (payload.scores) store.teamScores = payload.scores;
+    if (payload.designatedCellId) store.designatedCellId = payload.designatedCellId;
+    showInteractivePopup({ title: `CLASS ${payload.team} CAPTURED SPOT!`, message: `+50 PTS! Next Spot: ${payload.designatedCellId}`, icon: '🏁', variant: 'volt', sound: 'vault' });
+    renderMap(); notifyStore();
   } else if (payload.type === 'ck_steal') {
     const res = applyCoinKeepSteal({ players: store.players, thiefId: payload.id, victimId: payload.victimId, now: payload.ts || Date.now() });
     if (res.ok) {
@@ -1059,23 +1333,32 @@ function gameTick() {
   }
 
   if (store.isHost) {
-    if (store.settings.gameMode === 'coin_keep') {
+    if (store.settings.gameMode === 'pubg_royale') {
+      store.nextShrinkSec--;
+      if (store.nextShrinkSec <= 0) {
+        store.nextShrinkSec = 75;
+        store.safeZoneStep += 1;
+        store.safeZoneRadiusM = computeNextSafeZone(store.safeZoneRadiusM, store.settings.arenaRadiusM, store.safeZoneStep);
+        broadcastGameEvent({ type: 'pubg_shrink', id: store.user.id, safeZoneRadiusM: store.safeZoneRadiusM });
+        showInteractivePopup({ title: 'BLUE ZONE SHRUNK', message: `Safe radius: ${store.safeZoneRadiusM}m`, icon: '⚠️', variant: 'crimson', sound: 'alert' });
+      }
+    } else if (store.settings.gameMode === 'coin_keep') {
       store.nextLootSec--;
       if (store.nextLootSec <= 0) {
         store.nextLootSec = (store.settings.lootIntervalMins || 15) * 60;
         const r = store.settings.arenaRadiusM || 250;
-        const pos = store.zones.length ? pickSurgeSpawnPoint(store.center, r, store.zones) : offsetLatLng(store.center, (Math.random() - 0.5) * r * 0.85, (Math.random() - 0.5) * r * 0.85);
-        const loot = { id: Date.now(), pos };
+        const pos = store.zones.length ? pickSurgeSpawnPoint(store.center, r, store.zones) : spawnInsideCircle(store.center, r, 14);
+        const loot = { id: Date.now(), pos, label: 'LOOT' };
         store.lootCrates.push(loot);
         broadcastGameEvent({ type: 'ck_loot_spawn', id: store.user.id, loot });
         showInteractivePopup({ title: 'MYSTERY LOOT DROPPED!', message: 'Grab the crate for a random ability!', icon: '📦', variant: 'volt', actionLabel: 'FOCUS', onAction: () => mapEngine.focusOn(loot.pos), sound: 'coin' });
       }
-    } else {
+    } else if (store.settings.gameMode !== 'cote_y3v3') {
       store.nextCoinSec--;
       if (store.nextCoinSec <= 0) {
         store.nextCoinSec = store.settings.gameMode === 'blitz' ? 50 : APP_CONFIG.COIN_INTERVAL_SEC;
         const r = store.settings.arenaRadiusM || 220;
-        const pos = store.zones.length ? pickSurgeSpawnPoint(store.center, r, store.zones) : offsetLatLng(store.center, (Math.random() - 0.5) * r * 0.85, (Math.random() - 0.5) * r * 0.85);
+        const pos = store.zones.length ? pickSurgeSpawnPoint(store.center, r, store.zones) : spawnInsideCircle(store.center, r, 14);
         const coin = { id: Date.now(), pos };
         store.coins.push(coin);
         broadcastGameEvent({ type: 'coin_spawn', id: store.user.id, coin });
@@ -1100,14 +1383,16 @@ function gameTick() {
     }
 
     const isFinal20 = store.secLeft <= store.totalSec * APP_CONFIG.FINAL_HOPE_PCT;
-    if (store.settings.gameMode !== 'coin_keep' && !store.gate && store.secLeft > 0) {
-      const gateSpread = (store.settings.arenaRadiusM || 220) * 0.75;
-      if (isFinal20 && store.secLeft % 180 === 0) {
-        store.gate = { pos: offsetLatLng(store.center, (Math.random() - 0.5) * gateSpread, (Math.random() - 0.5) * gateSpread), ttl: 30, lastHope: true };
-        broadcastGameEvent({ type: 'gate_open', id: store.user.id, gate: store.gate });
-      } else if (!isFinal20 && store.secLeft < store.totalSec && store.secLeft % 360 === 0) {
-        store.gate = { pos: offsetLatLng(store.center, (Math.random() - 0.5) * gateSpread, (Math.random() - 0.5) * gateSpread), ttl: 30, lastHope: false };
-        broadcastGameEvent({ type: 'gate_open', id: store.user.id, gate: store.gate });
+    if (store.settings.gameMode === 'classic' || store.settings.gameMode === 'blitz' || store.settings.gameMode === 'solo_drill') {
+      if (!store.gate && store.secLeft > 0) {
+        const r = store.settings.arenaRadiusM || 220;
+        if (isFinal20 && store.secLeft % 180 === 0) {
+          store.gate = { pos: spawnInsideCircle(store.center, r, 18), ttl: 30, lastHope: true };
+          broadcastGameEvent({ type: 'gate_open', id: store.user.id, gate: store.gate });
+        } else if (!isFinal20 && store.secLeft < store.totalSec && store.secLeft % 360 === 0) {
+          store.gate = { pos: spawnInsideCircle(store.center, r, 18), ttl: 30, lastHope: false };
+          broadcastGameEvent({ type: 'gate_open', id: store.user.id, gate: store.gate });
+        }
       }
     }
 
@@ -1146,9 +1431,45 @@ function gameTick() {
     else if (minShadeDist < 28 && store.secLeft % 2 === 0) vibrate(45);
   }
 
+  if (me && me.role !== 'captured' && me.role !== 'escaped') {
+    if (store.settings.gameMode === 'cote_y3v3' && store.grid && store.designatedCellId) {
+      const myCell = getGridCellForPos(me.pos, store.grid);
+      if (myCell?.id === store.designatedCellId) {
+        store.spotHoldSec++;
+        if (store.spotHoldSec >= 8) {
+          store.spotHoldSec = 0;
+          awardSpotCapture({ scores: store.teamScores, team: me.team, pts: 50 });
+          store.zonePhase = (store.zonePhase + 1) % 4;
+          store.designatedCellId = pickDesignatedGridCell(store.grid, store.zonePhase)?.id || store.designatedCellId;
+          broadcastGameEvent({ type: 'y3_spot', id: store.user.id, team: me.team, scores: store.teamScores, designatedCellId: store.designatedCellId });
+          showInteractivePopup({ title: `SPOT CAPTURED (+50 PTS)`, message: `Class ${me.team}: ${store.teamScores[me.team]} pts`, icon: '★', variant: 'volt', sound: 'vault' });
+        }
+      } else {
+        store.spotHoldSec = 0;
+      }
+    }
+
+    if (store.settings.gameMode === 'pubg_royale') {
+      const distFromCenter = haversineM(store.center, me.pos);
+      if (distFromCenter > store.safeZoneRadiusM) {
+        me.hp = Math.max(0, (me.hp ?? 100) - 4);
+        store.toastText = `OUTSIDE BLUE ZONE (-4 HP/s)! Move inside ${store.safeZoneRadiusM}m!`;
+        if (me.hp <= 0) {
+          me.role = 'captured';
+          triggerFinish('CAPTURED');
+          return;
+        }
+      }
+    }
+  }
+
   if (store.secLeft <= 0 && me && me.role !== 'escaped' && me.role !== 'captured') {
     if (store.settings.gameMode === 'coin_keep') {
       triggerFinish(evaluateCoinKeepOutcome(me));
+    } else if (store.settings.gameMode === 'cote_y3v3') {
+      triggerFinish(evaluateExamOutcome(me, store.teamScores));
+    } else if (store.settings.gameMode === 'pubg_royale') {
+      triggerFinish((me.hp ?? 0) > 0 ? 'ESCAPED' : 'CAPTURED');
     } else {
       triggerFinish(me.role === 'shade' ? 'ESCAPED' : 'TIME EXPIRED');
     }
@@ -1162,6 +1483,15 @@ function gameTick() {
 export function getNearestTarget(me) {
   if (!me) return null;
   let target = null, label = 'Scanning', best = Infinity;
+  if (store.settings.gameMode === 'pubg_royale') {
+    return { pos: store.center, dist: haversineM(me.pos, store.center), arrow: compassDirection(bearingDeg(me.pos, store.center)), label: `Safe Center (${store.safeZoneRadiusM}m)` };
+  }
+
+  if (store.settings.gameMode === 'cote_y3v3' && store.grid && store.designatedCellId) {
+    const spot = store.grid.cells.find((c) => c.id === store.designatedCellId);
+    if (spot) return { pos: spot.center, dist: haversineM(me.pos, spot.center), arrow: compassDirection(bearingDeg(me.pos, spot.center)), label: `Spot ${spot.id}` };
+  }
+
   if (store.settings.gameMode === 'coin_keep') {
     const holders = store.players.filter((p) => p.hasCoin);
     if (me.hasCoin) {
@@ -1207,6 +1537,8 @@ export function renderMap() {
   const hiddenDark = !isOw && !isShade && !store.lightOn;
   const now = Date.now();
 
+  const activeWeapon = WEAPONS[me.weaponId || 'carbine'] || WEAPONS.carbine;
+
   mapEngine.renderEntities({
     me,
     players: store.players,
@@ -1222,6 +1554,10 @@ export function renderMap() {
     gameMode: store.settings.gameMode,
     globalShutdown: now < store.globalShutdownUntilTs,
     radarReveal: now < store.radarRevealUntilTs,
+    safeZoneRadiusM: store.safeZoneRadiusM,
+    aimHeadingDeg: store.aimHeadingDeg,
+    aimRangeM: activeWeapon.rangeM,
+    aimHalfConeDeg: activeWeapon.halfConeDeg,
     showGrid: store.showGridOverlay,
     revealAllScan: now < store.mastermindScanUntilTs,
     jammed: now < store.jamUntilTs,
@@ -1260,6 +1596,7 @@ export async function drawCertToCanvas(canvasEl) {
 }
 
 export function leaveCurrentRoom(reason = 'manual') {
+  if (stopCompassFn) { stopCompassFn(); stopCompassFn = null; }
   if (store.tickHandle) { clearInterval(store.tickHandle); store.tickHandle = null; }
   if (store.prepHandle) { clearInterval(store.prepHandle); store.prepHandle = null; }
   if (store.botHandle) { clearInterval(store.botHandle); store.botHandle = null; }

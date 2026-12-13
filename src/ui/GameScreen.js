@@ -5,6 +5,7 @@ import { APP_CONFIG } from '../config.js';
 import { haversineM } from '../utils/geo.js';
 import { findNearestCaptureTarget, findNearestStealTarget } from '../utils/game-rules.js';
 import { findNearestCoinHolder } from '../utils/coin-keep.js';
+import { WEAPONS } from '../utils/ballistics.js';
 import { getPlayerZone } from '../utils/zones.js';
 import { getGridCellForPos } from '../utils/grid.js';
 import { formatAccuracyBadge } from '../services/gps.js';
@@ -16,6 +17,8 @@ import {
   getNearestTarget,
   handleMapClick,
   performGameAction,
+  setManualAimHeading,
+  toggleDeviceCompassAim,
   skipCountdownTimer,
   sendGameChat,
   leaveCurrentRoom,
@@ -62,13 +65,15 @@ export function GameScreen() {
 
   const me = s.players.find((p) => p.id === s.user?.id);
   const isCoinKeep = s.settings.gameMode === 'coin_keep';
+  const isY3V3 = s.settings.gameMode === 'cote_y3v3';
+  const isPubg = s.settings.gameMode === 'pubg_royale';
   const isOw = me?.role === 'overwatch';
   const isShade = me?.role === 'shade';
   const isMastermind = me?.role === 'mastermind';
   const now = Date.now();
   const globalShutdown = now < s.globalShutdownUntilTs;
   const selfHiddenNow = me && (me.gpsHiddenUntil || 0) > now;
-  const hiddenDark = (!isOw && !isShade && !s.lightOn && !isCoinKeep) || globalShutdown;
+  const hiddenDark = (!isOw && !isShade && !s.lightOn && !isCoinKeep && !isPubg) || globalShutdown;
   const jammed = now < s.jamUntilTs;
 
   const myCell = s.grid && me ? getGridCellForPos(me.pos, s.grid) : null;
@@ -98,7 +103,58 @@ export function GameScreen() {
     { ico: html`<${RawSvg} svg=${ICONS.shield} />`, lbl: T('deposit'), sub: 'Go to Vault', variant: '', disabled: true }
   ];
 
-  if (me && isCoinKeep) {
+  if (me && isPubg) {
+    const weapon = WEAPONS[me.weaponId || 'carbine'] || WEAPONS.carbine;
+    const onShotCd = now - s.lastShotAt < weapon.cooldownMs;
+    tiles = [
+      {
+        ico: html`<${RawSvg} svg=${ICONS.crosshair} />`,
+        lbl: (me.ammo || 0) > 0 ? `FIRE (${me.ammo})` : 'RELOAD',
+        sub: `${weapon.name} · ${weapon.rangeM}m`,
+        variant: 'crimson',
+        disabled: onShotCd
+      },
+      {
+        ico: html`<${RawSvg} svg=${ICONS.radar} />`,
+        lbl: s.sonarCd > 0 ? `${s.sonarCd}s` : 'SCAN',
+        sub: '4s thermal sweep',
+        variant: '',
+        disabled: s.sonarCd > 0
+      },
+      {
+        ico: html`<${RawSvg} svg=${ICONS.medkit} />`,
+        lbl: (me.medkits || 0) > 0 && (me.hp ?? 100) < 100 ? `HEAL (${me.medkits})` : 'RELOAD',
+        sub: `HP ${me.hp ?? 100} · ARM ${me.armor ?? 0}`,
+        variant: (me.medkits || 0) > 0 && (me.hp ?? 100) < 100 ? 'volt' : '',
+        disabled: false
+      }
+    ];
+  } else if (me && isY3V3) {
+    const nearEnemy = s.players.find((p) => p.id !== me.id && p.team !== me.team && p.role !== 'captured' && haversineM(me.pos, p.pos) <= 16);
+    tiles = [
+      {
+        ico: html`<${RawSvg} svg=${ICONS.eye} />`,
+        lbl: s.lightOn ? 'VISIBLE' : 'STEALTH',
+        sub: 'Toggle beacon',
+        variant: s.lightOn ? 'volt' : '',
+        disabled: false
+      },
+      {
+        ico: html`<${RawSvg} svg=${ICONS.target} />`,
+        lbl: 'TAG RIVAL',
+        sub: nearEnemy ? `${nearEnemy.name} (${nearEnemy.isVip ? 'VIP +100' : '+30'})` : 'Get ≤16m',
+        variant: nearEnemy ? 'crimson' : '',
+        disabled: !nearEnemy
+      },
+      {
+        ico: html`<${RawSvg} svg=${ICONS.radar} />`,
+        lbl: s.sonarCd > 0 ? `${s.sonarCd}s` : 'TEAM SCAN',
+        sub: '5s enemy reveal',
+        variant: '',
+        disabled: s.sonarCd > 0
+      }
+    ];
+  } else if (me && isCoinKeep) {
     const usesLeft = me.selfHideUsesLeft || 0;
     const cdLeftSec = Math.max(0, Math.ceil(((me.selfHideCooldownUntil || 0) - now) / 1000));
     const hideDisabled = usesLeft <= 0 || cdLeftSec > 0;
@@ -227,10 +283,12 @@ export function GameScreen() {
             </div>
           </div>
 
-          <!-- COTE Tactical Grid, Coin Keep Holders & Zone Floating Badges -->
+          <!-- COTE Tactical Grid, Team Exam, Coin Keep Holders & Zone Floating Badges -->
           <div className="cote-hud-strip">
             <span className="cote-badge">GRID: <strong>${myCell ? myCell.id : '--'}</strong></span>
-            ${!isCoinKeep && s.designatedCellId && html`<span className="cote-badge spot">SPOT: <strong>${s.designatedCellId}</strong></span>`}
+            ${(s.settings.gameMode === 'classic' || isY3V3) && s.designatedCellId && html`<span className="cote-badge spot">SPOT: <strong>${s.designatedCellId}</strong></span>`}
+            ${isY3V3 && html`<span className="cote-badge">A: <strong>${s.teamScores.A}</strong> · B: <strong>${s.teamScores.B}</strong></span>`}
+            ${isPubg && html`<span className="cote-badge spot">ZONE: <strong>${s.safeZoneRadiusM}m</strong> · ALIVE: <strong>${s.players.filter((p) => p.role !== 'captured' && (p.hp ?? 100) > 0).length}</strong></span>`}
             ${isCoinKeep && html`
               <span className="cote-badge spot">
                 HOLDERS: <strong>${coinHolders.length ? coinHolders.map((h) => h.name).join(', ') : '--'}</strong>
@@ -290,15 +348,25 @@ export function GameScreen() {
               <div className="big-dist">${globalShutdown ? 'BLACKOUT' : jammed ? 'JAMMED' : nearest ? html`${nearest.arrow} ${Math.round(nearest.dist)} <small>m</small>` : html`-- <small>m</small>`}</div>
               <div className="sub-dist">
                 ${globalShutdown ? `GPS off by ${s.globalShutdownBy}` : jammed ? 'Mastermind Interference' : nearest ? nearest.label : 'Scanning'} · <span style=${{ color: isShade ? 'var(--crimson)' : isMastermind ? '#c084fc' : 'var(--volt)', fontWeight: 800 }}>
-                  ${isCoinKeep ? (me?.hasCoin ? T('coinHolder') : 'CHASER') : T(me?.role || 'runner')}
+                  ${isCoinKeep ? (me?.hasCoin ? T('coinHolder') : 'CHASER') : isY3V3 ? `CLASS ${me?.team || 'A'}${me?.isVip ? ' VIP' : ''}` : isPubg ? `KILLS: ${me?.kills || 0}` : T(me?.role || 'runner')}
                 </span>
               </div>
             </div>
             <div className="score-pills">
-              <div className="s-pill"><small>${isCoinKeep ? 'COIN' : T('pocket')}</small><strong>${isCoinKeep ? (me?.hasCoin ? 'YES 🪙' : 'NO') : `${me?.pocket || 0} 🪙`}</strong></div>
-              <div className="s-pill"><small>${isCoinKeep ? 'LOOT' : T('vault')}</small><strong>${isCoinKeep ? `${cm}:${cs}` : `${me?.vaulted || 0}/3`}</strong></div>
+              <div className="s-pill"><small>${isCoinKeep ? 'COIN' : isY3V3 ? 'MY TEAM' : isPubg ? 'HP' : T('pocket')}</small><strong>${isCoinKeep ? (me?.hasCoin ? 'YES' : 'NO') : isY3V3 ? (s.teamScores[me?.team] || 0) : isPubg ? (me?.hp ?? 100) : (me?.pocket || 0)}</strong></div>
+              <div className="s-pill"><small>${isCoinKeep ? 'LOOT' : isY3V3 ? 'SPOT' : isPubg ? 'ARMOR' : T('vault')}</small><strong>${isCoinKeep ? `${cm}:${cs}` : isY3V3 ? `${s.spotHoldSec}/8s` : isPubg ? (me?.armor ?? 0) : `${me?.vaulted || 0}/3`}</strong></div>
             </div>
           </div>
+
+          ${isPubg && html`
+            <div className="aim-control-bar">
+              <button type="button" className=${`chip ${s.useDeviceCompass ? 'on' : ''}`} onClick=${toggleDeviceCompassAim} style=${{ padding: '3px 8px', fontSize: '0.62rem' }}>
+                ${s.useDeviceCompass ? 'COMPASS ON' : 'MANUAL AIM'}
+              </button>
+              <input type="range" min=${0} max=${359} value=${s.aimHeadingDeg} onInput=${(e) => setManualAimHeading(Number(e.target.value))} />
+              <span className="aim-deg-readout">${s.aimHeadingDeg}°</span>
+            </div>
+          `}
 
           <div className="toast-line">
             <span>${s.toastText}</span>

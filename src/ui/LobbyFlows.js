@@ -1,7 +1,7 @@
 // React 18 Screens: Pre-Lobby Settings Setup, Camera-Free CAPS Join, Active Lobby + Squad Chat
 
 import { html, useStore, useState, useRef, useEffect, RawSvg } from './react-env.js';
-import { isValidRoomCode, normalizeRoomCode } from '../utils/game-rules.js';
+import { isValidRoomCode, normalizeRoomCode, validateLobbyStart } from '../utils/game-rules.js';
 import { formatAccuracyBadge } from '../services/gps.js';
 import { ICONS } from '../components/icons.js';
 import { buildInviteUrl, copyTextSafely, decodeQrFromImageFile } from '../components/qrModal.js';
@@ -57,7 +57,14 @@ export function SetupLobbyScreen() {
         </div>
 
         <div className="card">
-          <div className="field-label"><span>Match Duration (Any 3–120m)</span><span>${cfg.durationMins} mins</span></div>
+          <div className="field-label"><span>Min / Max Players &amp; Duration</span><span>Min ${cfg.minPlayers} · ${cfg.durationMins}m</span></div>
+          <div className="chip-grid">
+            ${[2, 3, 4, 6, 8].map((mp) => html`
+              <button key=${mp} type="button" className=${`chip ${cfg.minPlayers === mp ? 'on' : ''}`} disabled=${cfg.gameMode === 'solo_drill'} onClick=${() => updateSettings({ minPlayers: mp })}>
+                Min ${mp}
+              </button>
+            `)}
+          </div>
           <div className="chip-grid">
             ${[10, 20, 30, 45, 60].map((m) => html`
               <button key=${m} type="button" className=${`chip ${cfg.durationMins === m ? 'on' : ''}`} onClick=${() => updateSettings({ durationMins: m })}>
@@ -71,9 +78,9 @@ export function SetupLobbyScreen() {
               if (Number.isFinite(v) && v >= 3 && v <= 120) updateSettings({ durationMins: Math.round(v) });
             }} placeholder="Custom minutes (3-120)" />
             <div className="chip-grid">
-              ${[[20, '2–20'], [50, '50'], [100, '100']].map(([cap, lbl]) => html`
+              ${[[20, '20'], [50, '50'], [100, '100']].map(([cap, lbl]) => html`
                 <button key=${cap} type="button" className=${`chip ${cfg.maxCap === cap ? 'on' : ''}`} onClick=${() => updateSettings({ maxCap: cap })}>
-                  ${lbl}
+                  Max ${lbl}
                 </button>
               `)}
             </div>
@@ -156,7 +163,6 @@ export function SetupLobbyScreen() {
 
         <button className="cta-volt" id="confirmCreateLobbyBtn" type="button" onClick=${createLobbyAndEnter}>
           <span>${T('btnCreateRoomNow')}</span>
-          <span className="arrows">&gt;&gt;&gt;</span>
         </button>
       </div>
     </section>
@@ -368,15 +374,16 @@ export function LobbyScreen() {
 
         <div className="status-err" style=${{ textAlign: 'center' }}>${err}</div>
 
-        ${s.isHost
-          ? html`
-              <button className="cta-volt" type="button" onClick=${() => startMatchByHost(setErr)}>
-                <span>${T('btnStartMatch')}</span>
-                <span className="arrows">&gt;&gt;&gt;</span>
-              </button>
-            `
-          : html`<div className="waiting-box">${T('waitingHost')}</div>`
-        }
+        ${(() => {
+          const check = validateLobbyStart(s.roster, cfg);
+          return s.isHost
+            ? html`
+                <button className="cta-volt" type="button" disabled=${!check.ok} style=${!check.ok ? { opacity: 0.45, cursor: 'not-allowed' } : {}} onClick=${() => startMatchByHost(setErr)}>
+                  <span>${check.ok ? T('btnStartMatch') : `NEED MIN ${cfg.gameMode === 'solo_drill' ? 1 : cfg.minPlayers} PLAYERS (${s.roster.length}/${cfg.minPlayers})`}</span>
+                </button>
+              `
+            : html`<div className="waiting-box">${T('waitingHost')}</div>`;
+        })()}
       </div>
     </section>
   `;

@@ -1,50 +1,50 @@
-// Pure game logic: strict room code validation, game modes (Wilderness + Coin Keep), Mastermind role (>=4 players), capture/steal/deposit reducers.
+// Pure game logic: strict room code validation, 4 game modes, customizable minPlayers (>=2), Mastermind role (4+), reducers.
 
-import { haversineM, offsetLatLng } from './geo.js';
+import { haversineM, spawnInsideCircle } from './geo.js';
 
 export const GAME_MODES = {
   classic: {
     id: 'classic',
     title: 'WILDERNESS NIGHT',
     subtitle: '3-Coin Heist, Vaults & 30s Extraction Gate',
-    badge: 'COTE GRID · 2–100',
+    badge: 'GAME 1 · COTE GRID',
     defaultDuration: 60,
     defaultRadius: 220,
     zoneComplexity: false
   },
   coin_keep: {
     id: 'coin_keep',
-    title: 'COIN KEEP: STEAL LOOP',
-    subtitle: 'Steal the Coin! Hold till timer ends to win. 30s GPS Hide, Global Blackout & 15m Loot.',
-    badge: 'SECOND GAME · 1–5 COINS',
+    title: 'COIN KEEP',
+    subtitle: 'Steal Loop, 30s GPS Hide, Global Blackout & 15m Loot',
+    badge: 'GAME 2 · STEAL LOOP',
     defaultDuration: 30,
     defaultRadius: 250,
     zoneComplexity: false
   },
-  zone_war: {
-    id: 'zone_war',
-    title: 'SECTOR ZERO: ZONE WAR',
-    subtitle: 'Large-Arena 4-Zone Control, Storm Hazards & Mastermind',
-    badge: 'ZONE COMPLEXITY',
-    defaultDuration: 40,
-    defaultRadius: 350,
+  cote_y3v3: {
+    id: 'cote_y3v3',
+    title: 'CLASSROOM EXAM Y3V3',
+    subtitle: 'Squad A vs B, VIP Leaders & Designated Spot Capture',
+    badge: 'GAME 3 · TEAM EXAM',
+    defaultDuration: 30,
+    defaultRadius: 300,
     zoneComplexity: true
   },
-  blitz: {
-    id: 'blitz',
-    title: 'MIDNIGHT BLITZ',
-    subtitle: 'High-Speed 20m Sprint, Rapid Drops & Tight Grid',
-    badge: 'FAST SPRINT',
-    defaultDuration: 20,
-    defaultRadius: 150,
+  pubg_royale: {
+    id: 'pubg_royale',
+    title: 'NIGHTZONE ROYALE',
+    subtitle: 'Real-Time Long-Range Ballistic Aiming & Shrinking Zone',
+    badge: 'GAME 4 · TACTICAL SHOOTER',
+    defaultDuration: 25,
+    defaultRadius: 350,
     zoneComplexity: false
   },
   solo_drill: {
     id: 'solo_drill',
-    title: 'SHADOW RADAR DRILL',
-    subtitle: 'Solo / Practice 2.5D GPS Recon with Live Bot Shade',
-    badge: 'SOLO / 1+ PLAYER',
-    defaultDuration: 20,
+    title: 'RECON DRILL',
+    subtitle: 'Solo Calibration & Bot Practice on 2.5D Grid',
+    badge: 'PRACTICE',
+    defaultDuration: 15,
     defaultRadius: 220,
     zoneComplexity: true
   }
@@ -55,14 +55,15 @@ export const DEFAULT_SETTINGS = {
   matchName: 'Special Exam: Island',
   terrain: 'ground',
   durationMins: 60,
+  minPlayers: 2,
   maxCap: 20,
   arenaRadiusM: 220,
-  captureRule: 'eliminate', // 'eliminate' | 'convert'
-  gpsMode: 'precise',       // 'precise' | 'tolerant'
+  captureRule: 'eliminate',
+  gpsMode: 'precise',
+  maxAllowedAccuracyM: 45,
   zoneComplexity: false,
   zoneShiftSec: 90,
   allowSkipTimer: true,
-  // Coin Keep (Second Game) Settings
   coinCount: 1,
   startSelfHideUses: 1,
   maxSelfHideUses: 3,
@@ -103,8 +104,8 @@ export function generateRoomCode(gameMode = 'classic', rng = Math.random) {
   const prefixMap = {
     classic: 'NIGHT',
     coin_keep: 'COINS',
-    zone_war: 'ZONE',
-    blitz: 'BLITZ',
+    cote_y3v3: 'EXAM',
+    pubg_royale: 'ZONE',
     solo_drill: 'DRILL'
   };
   const prefix = prefixMap[gameMode] || 'NIGHT';
@@ -117,26 +118,32 @@ export function sanitizeSettings(raw = {}) {
   const gameMode = GAME_MODES[raw.gameMode] ? raw.gameMode : 'classic';
   const terrain = raw.terrain === 'chali' ? 'chali' : 'ground';
 
-  // Flexible duration (supports custom 3..120 mins!)
   const parsedDur = Number(raw.durationMins);
   const durationMins = Number.isFinite(parsedDur) && parsedDur >= 3 && parsedDur <= 120
     ? Math.round(parsedDur)
     : (GAME_MODES[gameMode]?.defaultDuration || 60);
 
   const maxCap = [20, 50, 100].includes(Number(raw.maxCap)) ? Number(raw.maxCap) : 20;
-  const arenaRadiusM = [150, 220, 250, 350, 500].includes(Number(raw.arenaRadiusM))
+  // Strict minimum 2 players (customizable 2..10, clamped below maxCap)
+  const rawMin = Number(raw.minPlayers);
+  const minPlayers = gameMode === 'solo_drill'
+    ? 1
+    : Math.max(2, Math.min(maxCap, Number.isFinite(rawMin) ? Math.round(rawMin) : 2));
+
+  const arenaRadiusM = [150, 220, 250, 300, 350, 500].includes(Number(raw.arenaRadiusM))
     ? Number(raw.arenaRadiusM)
-    : terrain === 'chali' ? 280 : 220;
+    : (GAME_MODES[gameMode]?.defaultRadius || (terrain === 'chali' ? 280 : 220));
+
   const captureRule = raw.captureRule === 'convert' ? 'convert' : 'eliminate';
   const gpsMode = raw.gpsMode === 'tolerant' ? 'tolerant' : 'precise';
+  const maxAllowedAccuracyM = gpsMode === 'tolerant' ? 120 : 45;
   const zoneComplexity = raw.zoneComplexity !== undefined
     ? Boolean(raw.zoneComplexity)
-    : (gameMode === 'zone_war' || maxCap >= 50 || arenaRadiusM >= 350);
+    : (gameMode === 'cote_y3v3' || maxCap >= 50 || arenaRadiusM >= 350);
   const zoneShiftSec = [60, 90, 120].includes(Number(raw.zoneShiftSec)) ? Number(raw.zoneShiftSec) : 90;
   const allowSkipTimer = raw.allowSkipTimer !== false;
   const matchName = String(raw.matchName || GAME_MODES[gameMode]?.title || 'Special Exam').trim().slice(0, 28) || 'Special Exam';
 
-  // Coin Keep settings
   const coinCount = Math.max(1, Math.min(5, Math.round(Number(raw.coinCount) || 1)));
   const maxSelfHideUses = Math.max(1, Math.min(5, Math.round(Number(raw.maxSelfHideUses) || 3)));
   const startSelfHideUses = Math.max(1, Math.min(maxSelfHideUses, Math.round(Number(raw.startSelfHideUses) || 1)));
@@ -148,10 +155,12 @@ export function sanitizeSettings(raw = {}) {
     matchName,
     terrain,
     durationMins,
+    minPlayers,
     maxCap,
     arenaRadiusM,
     captureRule,
     gpsMode,
+    maxAllowedAccuracyM,
     zoneComplexity,
     zoneShiftSec,
     allowSkipTimer,
@@ -161,6 +170,25 @@ export function sanitizeSettings(raw = {}) {
     selfHideCooldownSec,
     lootIntervalMins
   };
+}
+
+export function validateLobbyStart(roster, settings) {
+  const unique = [];
+  const seen = new Set();
+  for (const r of roster || []) {
+    if (r?.id && !seen.has(r.id)) {
+      seen.add(r.id);
+      unique.push(r);
+    }
+  }
+  const minReq = settings.gameMode === 'solo_drill' ? 1 : Math.max(2, settings.minPlayers || 2);
+  if (unique.length < minReq) {
+    return { ok: false, error: `Minimum ${minReq} distinct players required to start (${unique.length}/${minReq}).` };
+  }
+  if (unique.length > (settings.maxCap || 20)) {
+    return { ok: false, error: `Player count (${unique.length}) exceeds room cap (${settings.maxCap}).` };
+  }
+  return { ok: true, count: unique.length };
 }
 
 export function assignMatchRoles(roster, rng = Math.random, { allowSolo = false, gameMode = 'classic' } = {}) {
@@ -179,8 +207,7 @@ export function assignMatchRoles(roster, rng = Math.random, { allowSolo = false,
     throw new Error('At least 2 distinct players are required');
   }
 
-  // Coin Keep has symmetric steal-loop players (no Shades/Mastermind)
-  if (gameMode === 'coin_keep') {
+  if (gameMode === 'coin_keep' || gameMode === 'pubg_royale') {
     return unique.map((p) => ({ id: p.id, name: p.name, role: 'runner' }));
   }
 
@@ -252,7 +279,7 @@ export function findNearestStealTarget(me, players, baseRadiusM = 12, gpsMode = 
   return best ? { player: best, dist: bestDist } : null;
 }
 
-export function applyCaptureEvent({ players, coins, killerId, victimId, captureRule = 'eliminate', now = Date.now(), rng = Math.random }) {
+export function applyCaptureEvent({ players, coins, killerId, victimId, captureRule = 'eliminate', center = null, arenaRadiusM = 220, now = Date.now(), rng = Math.random }) {
   const victim = players.find((p) => p.id === victimId);
   if (!victim || victim.role === 'captured' || victim.role === 'escaped' || victim.role === 'overwatch') {
     return { ok: false, droppedCoins: [] };
@@ -261,10 +288,11 @@ export function applyCaptureEvent({ players, coins, killerId, victimId, captureR
   const droppedCoins = [];
   const dropCount = victim.pocket || 0;
   for (let i = 0; i < dropCount; i++) {
-    const dropped = {
-      id: Number(`${now}${i}`),
-      pos: offsetLatLng(victim.pos, (rng() - 0.5) * 14, (rng() - 0.5) * 14)
-    };
+    let pos = spawnInsideCircle(victim.pos, 10, 2, rng);
+    if (center && haversineM(center, pos) > arenaRadiusM - 8) {
+      pos = spawnInsideCircle(center, arenaRadiusM, 12, rng);
+    }
+    const dropped = { id: Number(`${now}${i}`), pos };
     coins.push(dropped);
     droppedCoins.push(dropped);
   }
@@ -280,9 +308,7 @@ export function applyCaptureEvent({ players, coins, killerId, victimId, captureR
 export function applyStealEvent({ players, thiefId, victimId }) {
   const thief = players.find((p) => p.id === thiefId);
   const victim = players.find((p) => p.id === victimId);
-  if (!thief || !victim || (victim.pocket || 0) <= 0) {
-    return { ok: false };
-  }
+  if (!thief || !victim || (victim.pocket || 0) <= 0) return { ok: false };
   victim.pocket = Math.max(0, victim.pocket - 1);
   thief.pocket = (thief.pocket || 0) + 1;
   victim.stateSeq = (victim.stateSeq || 0) + 1;
@@ -295,9 +321,7 @@ export function applyDepositEvent({ player, targetVaultCoins = 3 }) {
   player.vaulted = Math.min(targetVaultCoins, (player.vaulted || 0) + player.pocket);
   player.pocket = 0;
   const promoted = player.vaulted >= targetVaultCoins && player.role !== 'vanguard';
-  if (promoted) {
-    player.role = 'vanguard';
-  }
+  if (promoted) player.role = 'vanguard';
   player.stateSeq = (player.stateSeq || 0) + 1;
   return { ok: true, promoted, vaulted: player.vaulted };
 }

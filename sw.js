@@ -1,4 +1,4 @@
-const CACHE_NAME = 'wilderness-v4';
+const CACHE_NAME = 'wilderness-v5';
 const APP_SHELL = [
   '/',
   '/index.html',
@@ -17,6 +17,8 @@ const APP_SHELL = [
   '/src/utils/zones.js',
   '/src/utils/grid.js',
   '/src/utils/coin-keep.js',
+  '/src/utils/team-exam.js',
+  '/src/utils/ballistics.js',
   '/src/ui/react-env.js',
   '/src/ui/GameEngine.js',
   '/src/ui/AuthAndHub.js',

@@ -9,6 +9,9 @@ import {
   offsetLatLng,
   bearingDeg,
   compassDirection,
+  angularDiffDeg,
+  spawnInsideCircle,
+  clampPosToRadius,
   circleGeoJSON,
   circlePolygonGeoJSON,
   visionConeGeoJSON,
@@ -21,6 +24,7 @@ import {
   normalizeRoomCode,
   generateRoomCode,
   sanitizeSettings,
+  validateLobbyStart,
   assignMatchRoles,
   getEffectiveRadius,
   findNearestCaptureTarget,
@@ -29,6 +33,18 @@ import {
   applyStealEvent,
   applyDepositEvent
 } from '../src/utils/game-rules.js';
+import {
+  assignExamTeams,
+  applyExamElimination,
+  awardSpotCapture,
+  evaluateExamOutcome
+} from '../src/utils/team-exam.js';
+import {
+  WEAPONS,
+  tracerLineGeoJSON,
+  resolveBallisticShot,
+  computeNextSafeZone
+} from '../src/utils/ballistics.js';
 import { generateQrMatrix, generateQrSvg } from '../src/utils/qr.js';
 import { getCookie } from '../src/utils/session-cookie.js';
 import { NIGHT_THEMES } from '../src/utils/themes.js';
@@ -61,8 +77,26 @@ assert.equal(haversineM(origin, origin), 0);
 assert.equal(haversineM(null, origin), Infinity);
 const east100 = offsetLatLng(origin, 100, 0);
 assert.ok(Math.abs(haversineM(origin, east100) - 100) < 0.5);
-assert.equal(compassDirection(bearingDeg(origin, east100)), '→ E');
-assert.equal(compassDirection(0), '↑ N');
+assert.equal(compassDirection(bearingDeg(origin, east100)), 'E');
+assert.equal(compassDirection(0), 'N');
+assert.equal(angularDiffDeg(350, 10), 20);
+
+// Fixed-Zone Spawning & Boundary Clamping Tests (200 trials)
+for (const r of [150, 220, 350]) {
+  for (let i = 0; i < 60; i++) {
+    const p = spawnInsideCircle(origin, r, 12);
+    assert.ok(haversineM(origin, p) <= r - 11.5, `Spawned outside fixed zone ${r}m`);
+  }
+}
+const farOut = offsetLatLng(origin, 500, 0);
+assert.ok(haversineM(origin, clampPosToRadius(origin, farOut, 200)) <= 200.5);
+
+// Strict Min Players Validation Tests
+assert.equal(sanitizeSettings({ gameMode: 'classic', minPlayers: 1 }).minPlayers, 2, 'Multiplayer minPlayers cannot be < 2');
+assert.equal(sanitizeSettings({ gameMode: 'classic', minPlayers: 4 }).minPlayers, 4);
+assert.equal(validateLobbyStart([{ id: '1', name: 'A' }], sanitizeSettings({ minPlayers: 2 })).ok, false);
+assert.equal(validateLobbyStart([{ id: '1', name: 'A' }, { id: '2', name: 'B' }], sanitizeSettings({ minPlayers: 4 })).ok, false);
+assert.equal(validateLobbyStart([{ id: '1', name: 'A' }, { id: '2', name: 'B' }], sanitizeSettings({ minPlayers: 2 })).ok, true);
 assert.equal(circleGeoJSON(origin, 220).features[0].geometry.coordinates.length, 65);
 assert.equal(circlePolygonGeoJSON(origin, 220, 32).features[0].geometry.coordinates[0].length, 33);
 const coneRing = visionConeGeoJSON(origin, 90, 35, 60).features[0].geometry.coordinates[0];
@@ -186,10 +220,48 @@ assert.ok(ICONS.crown.includes('<svg') && ICONS.zone.includes('<svg'));
 const chatFeed = [];
 assert.equal(appendChatMessage(chatFeed, { id: 'm1', senderId: 'u1', senderName: 'A', text: 'Ready!' }), true);
 assert.equal(appendChatMessage(chatFeed, { id: 'm1', senderId: 'u1', senderName: 'A', text: 'Ready!' }), false);
-assert.equal(playerMarkerHtml('mastermind', true, 0, 'Me').includes('You (Mastermind)'), true);
+assert.equal(playerMarkerHtml('mastermind', true, 0, 'Me').includes('YOU (MIND)'), true);
+assert.equal(playerMarkerHtml('vip', false, 0, 'Kiyo', 0, false, 'A').includes('Kiyo · A VIP'), true);
 assert.equal(playerMarkerHtml('runner', false, 1, 'Alex', 0, true).includes('COIN · Alex'), true);
 assert.equal(playerMarkerHtml('runner', false, 1, '<script>xss</script>').includes('<script>'), false);
-assert.ok(coinMarkerHtml(true).includes('SIGNAL?') && lootCrateHtml().includes('MYSTERY LOOT') && vaultMarkerHtml('A').includes('VAULT A') && gateMarkerHtml(true, 30).includes('ANYONE EXIT') && designatedSpotHtml('C4').includes('SPOT C4'));
+assert.ok(coinMarkerHtml(true).includes('SIGNAL?') && lootCrateHtml('LOOT').includes('LOOT') && vaultMarkerHtml('A').includes('VAULT A') && gateMarkerHtml(true, 30).includes('ANYONE EXIT') && designatedSpotHtml('C4').includes('SPOT C4'));
+
+// ---------------------------------------------------------------------------
+// 5C. Game 3 (COTE Y3V3 Squad Exam) & Game 4 (PUBG Long-Range Ballistics)
+// ---------------------------------------------------------------------------
+const y3Roster = Array.from({ length: 6 }, (_, i) => ({ id: `y${i}`, name: `Student${i}` }));
+const y3Teamed = assignExamTeams(y3Roster);
+assert.equal(y3Teamed.filter((p) => p.team === 'A').length, 3);
+assert.equal(y3Teamed.filter((p) => p.team === 'B').length, 3);
+assert.equal(y3Teamed.filter((p) => p.team === 'A' && p.isVip).length, 1);
+assert.equal(y3Teamed.filter((p) => p.team === 'B' && p.isVip).length, 1);
+
+const y3Scores = { A: 0, B: 0 };
+const vipB = y3Teamed.find((p) => p.team === 'B' && p.isVip);
+const agentA = y3Teamed.find((p) => p.team === 'A');
+assert.equal(applyExamElimination({ players: y3Teamed, scores: y3Scores, attackerId: agentA.id, victimId: vipB.id }).pts, 100);
+assert.equal(y3Scores.A, 100);
+assert.equal(awardSpotCapture({ scores: y3Scores, team: 'B', pts: 50 }).total, 50);
+assert.equal(evaluateExamOutcome(agentA, y3Scores), 'ESCAPED');
+
+// PUBG Real-Time Ballistics (No click-on-person; true angle + range check!)
+const shooter = { id: 'p1', name: 'Sniper', pos: origin, hp: 100, armor: 50, kills: 0 };
+const enemyEast = { id: 'p2', name: 'Target60', pos: offsetLatLng(origin, 60, 0), hp: 100, armor: 0 };
+const enemyFar = { id: 'p3', name: 'Target120', pos: offsetLatLng(origin, 120, 0), hp: 100, armor: 0 };
+
+// Off-angle shot (125 deg vs 90 deg East) must MISS!
+assert.equal(resolveBallisticShot({ shooter, players: [shooter, enemyEast], aimHeadingDeg: 125, weapon: WEAPONS.carbine, now }).hit, false);
+// Target at 120m out of M416 Carbine 85m range must MISS!
+assert.equal(resolveBallisticShot({ shooter, players: [shooter, enemyFar], aimHeadingDeg: 90, weapon: WEAPONS.carbine, now }).hit, false);
+// Target at 60m East within Carbine cone (90 deg) must HIT!
+const carbineHit = resolveBallisticShot({ shooter, players: [shooter, enemyEast], aimHeadingDeg: 90, weapon: WEAPONS.carbine, now });
+assert.equal(carbineHit.hit, true);
+assert.ok(carbineHit.distM >= 59 && carbineHit.distM <= 61);
+// Target at 120m East within AWM Sniper 140m range must HIT!
+const sniperHit = resolveBallisticShot({ shooter, players: [shooter, enemyFar], aimHeadingDeg: 90, weapon: WEAPONS.sniper, now });
+assert.equal(sniperHit.hit, true);
+assert.equal(tracerLineGeoJSON(origin, 90, 140).features[0].geometry.coordinates.length, 2);
+assert.ok(computeNextSafeZone(350, 350, 2) < computeNextSafeZone(350, 350, 1));
 
 // ---------------------------------------------------------------------------
 // 5B. Coin Keep (Second Game: Steal Loop, 30s GPS Hide, Global Shutdown & Loot)
@@ -324,6 +396,8 @@ try {
     ['/src/main.js', 'application/javascript'],
     ['/src/utils/grid.js', 'application/javascript'],
     ['/src/utils/coin-keep.js', 'application/javascript'],
+    ['/src/utils/team-exam.js', 'application/javascript'],
+    ['/src/utils/ballistics.js', 'application/javascript'],
     ['/src/ui/react-env.js', 'application/javascript'],
     ['/src/ui/App.js', 'application/javascript'],
     ['/src/ui/AuthAndHub.js', 'application/javascript'],

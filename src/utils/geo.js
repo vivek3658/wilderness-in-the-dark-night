@@ -1,4 +1,4 @@
-// Pure GPS, geofence, navigation & GeoJSON utilities.
+// Pure GPS, geofence, navigation, fixed-zone clamping & GeoJSON utilities.
 
 const EARTH_RADIUS_M = 6371000;
 
@@ -29,8 +29,30 @@ export function bearingDeg(a, b) {
 }
 
 export function compassDirection(deg) {
-  const dirs = ['↑ N', '↗ NE', '→ E', '↘ SE', '↓ S', '↙ SW', '← W', '↖ NW'];
+  const dirs = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
   return dirs[Math.round(((deg % 360) + 360) % 360 / 45) % 8];
+}
+
+export function angularDiffDeg(a, b) {
+  const diff = ((((a - b) % 360) + 540) % 360) - 180;
+  return Math.abs(diff);
+}
+
+/**
+ * Guarantees spawned coordinates lie strictly inside a circular fixed zone.
+ */
+export function spawnInsideCircle(center, radiusM, marginM = 12, rng = Math.random) {
+  const safeR = Math.max(5, radiusM - marginM);
+  const r = safeR * Math.sqrt(rng());
+  const ang = rng() * Math.PI * 2;
+  return offsetLatLng(center, Math.cos(ang) * r, Math.sin(ang) * r);
+}
+
+export function clampPosToRadius(center, pos, maxRadiusM) {
+  const d = haversineM(center, pos);
+  if (!Number.isFinite(d) || d <= maxRadiusM) return pos;
+  const brgRad = (bearingDeg(center, pos) * Math.PI) / 180;
+  return offsetLatLng(center, Math.sin(brgRad) * maxRadiusM, Math.cos(brgRad) * maxRadiusM);
 }
 
 export function circleGeoJSON(centerLatLng, radiusM, steps = 64) {
@@ -59,9 +81,6 @@ export function circlePolygonGeoJSON(centerLatLng, radiusM, steps = 48) {
   };
 }
 
-/**
- * Generates a 2.5D tactical directional vision cone polygon for a player.
- */
 export function visionConeGeoJSON(centerLatLng, headingDeg = 0, rangeM = 38, fovDeg = 68) {
   const pts = [[centerLatLng[1], centerLatLng[0]]];
   const half = fovDeg / 2;
@@ -92,7 +111,6 @@ export function isSpeedTamper(prevPos, prevTs, nextPos, nextTs, maxSpeedMps = 14
   const dt = (nextTs - prevTs) / 1000;
   if (dt <= 0.4) return false;
   const dist = haversineM(prevPos, nextPos);
-  // Ignore jumps that fall within reported GPS accuracy envelope
   const effectiveDist = Math.max(0, dist - Math.min(accuracyM, 25));
   return effectiveDist / dt > maxSpeedMps;
 }

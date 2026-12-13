@@ -1,19 +1,18 @@
-// Zone-Based Large-Game Tactical Engine:
-// Divides large arenas into 4 rotating tactical sectors (Alpha, Beta, Gamma, Delta)
-// with Safe Zones, Coin Surge Zones, and Blackout Storm Hazard Zones.
+// Zone-Based Large-Game Tactical Engine with Strict Fixed-Arena Clamping
 
-import { haversineM, offsetLatLng, circlePolygonGeoJSON } from './geo.js';
+import { haversineM, offsetLatLng, circlePolygonGeoJSON, spawnInsideCircle, clampPosToRadius } from './geo.js';
 
 export const ZONE_TYPES = {
-  SAFE: 'safe',     // Stealth bonus / safe vaulting
-  SURGE: 'surge',   // Bonus coin drops spawn here
-  STORM: 'storm',   // Hazard: staying inside >10s pings location to Shade!
+  SAFE: 'safe',
+  SURGE: 'surge',
+  STORM: 'storm',
   NEUTRAL: 'neutral'
 };
 
 export function buildArenaZones(center, arenaRadiusM = 350, phase = 0) {
-  const offset = Math.round(arenaRadiusM * 0.44);
-  const zoneRadius = Math.round(arenaRadiusM * 0.36);
+  // Keep every zone circle strictly inside the fixed arenaRadiusM!
+  const offset = Math.round(arenaRadiusM * 0.45);
+  const zoneRadius = Math.round(arenaRadiusM * 0.42);
 
   const specs = [
     { id: 'ALPHA', label: 'Sector Alpha (N)', dx: 0, dy: offset },
@@ -22,7 +21,6 @@ export function buildArenaZones(center, arenaRadiusM = 350, phase = 0) {
     { id: 'DELTA', label: 'Sector Delta (W)', dx: -offset, dy: 0 }
   ];
 
-  // Rotate zone states deterministically by phase so matches stay dynamic
   const rotation = [ZONE_TYPES.SAFE, ZONE_TYPES.SURGE, ZONE_TYPES.STORM, ZONE_TYPES.NEUTRAL];
 
   return specs.map((s, idx) => {
@@ -55,23 +53,25 @@ export function zonesToGeoJSON(zones = []) {
   const features = [];
   for (const z of zones) {
     const poly = circlePolygonGeoJSON(z.center, z.radiusM, 36).features[0];
-    poly.properties = {
-      id: z.id,
-      label: z.label,
-      state: z.state
-    };
+    poly.properties = { id: z.id, label: z.label, state: z.state };
     features.push(poly);
   }
   return { type: 'FeatureCollection', features };
 }
 
+/**
+ * Spawns strictly inside BOTH the active SURGE zone AND the fixed arena boundary.
+ */
 export function pickSurgeSpawnPoint(center, arenaRadiusM, zones = [], rng = Math.random) {
   const surgeZone = zones.find((z) => z.state === ZONE_TYPES.SURGE);
   if (surgeZone) {
-    const r = surgeZone.radiusM * 0.72 * Math.sqrt(rng());
-    const ang = rng() * Math.PI * 2;
-    return offsetLatLng(surgeZone.center, Math.cos(ang) * r, Math.sin(ang) * r);
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const candidate = spawnInsideCircle(surgeZone.center, surgeZone.radiusM, 8, rng);
+      if (haversineM(center, candidate) <= arenaRadiusM - 10) {
+        return candidate;
+      }
+    }
+    return clampPosToRadius(center, surgeZone.center, Math.max(10, arenaRadiusM - 12));
   }
-  const spread = arenaRadiusM * 0.82;
-  return offsetLatLng(center, (rng() - 0.5) * spread, (rng() - 0.5) * spread);
+  return spawnInsideCircle(center, arenaRadiusM, 12, rng);
 }

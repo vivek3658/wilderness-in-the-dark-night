@@ -37,8 +37,16 @@ export const store = {
   zones: [],
   grid: null,
   designatedCellId: null,
+  spotHoldSec: 0,
+  teamScores: { A: 0, B: 0 },
+  safeZoneRadiusM: 350,
+  safeZoneStep: 0,
+  nextShrinkSec: 90,
+  aimHeadingDeg: 0,
+  useDeviceCompass: true,
+  lastShotAt: 0,
   decoys: [],
-  lootCrates: [], // { id, pos }
+  lootCrates: [], // { id, pos, kind, label }
   globalShutdownUntilTs: 0,
   globalShutdownBy: '',
   radarRevealUntilTs: 0,
@@ -112,6 +120,13 @@ export function resetMatchRuntime() {
   store.zones = [];
   store.grid = null;
   store.designatedCellId = null;
+  store.spotHoldSec = 0;
+  store.teamScores = { A: 0, B: 0 };
+  store.safeZoneRadiusM = store.settings.arenaRadiusM || 350;
+  store.safeZoneStep = 0;
+  store.nextShrinkSec = 90;
+  store.aimHeadingDeg = 0;
+  store.lastShotAt = 0;
   store.decoys = [];
   store.lootCrates = [];
   store.globalShutdownUntilTs = 0;

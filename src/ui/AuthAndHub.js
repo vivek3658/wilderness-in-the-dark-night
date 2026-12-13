@@ -1,4 +1,4 @@
-// React 18 Screens: Auth (Player + Admin), Ludo-Style Big Box Game Hub, and Mode Choice
+// React 18 Screens: Auth (Player + Admin), Tactical 4-Game Hub, and Mode Choice (Unslopped UI)
 
 import { html, useStore, useState, RawSvg } from './react-env.js';
 import { APP_CONFIG } from '../config.js';
@@ -53,13 +53,13 @@ export function AuthScreen() {
   };
 
   const handleLogin = async () => {
-    if (!name.trim() || name.trim().length < 2) { setStatus('Enter your name (min 2 chars).'); return; }
+    if (!name.trim() || name.trim().length < 2) { setStatus('Name must be at least 2 characters.'); return; }
     if (!email.trim() || !email.includes('@')) { setStatus('Enter a valid email address.'); return; }
     if (!password || password.length < 4) { setStatus('Password must be at least 4 characters.'); return; }
-    if (adminTab && !adminPasscode.trim()) { setStatus('Enter Admin Passcode for Admin Access.'); return; }
+    if (adminTab && !adminPasscode.trim()) { setStatus('Admin Passcode is required.'); return; }
 
     setBusy(true);
-    setStatus('Entering the night...');
+    setStatus('Authenticating...');
     try {
       await loginAction({
         name: name.trim(),
@@ -79,10 +79,10 @@ export function AuthScreen() {
   return html`
     <section className="screen start-bg active" id="authScreen">
       <div className="start-topbar">
-        <div className="pill-tag">COTE 2.5D GPS</div>
+        <div className="pill-tag">TACTICAL GPS</div>
         ${s.deferredInstallPrompt && html`<button className="install-pill show" type="button" onClick=${handleInstall}>Install</button>`}
         <div style=${{ display: 'flex', gap: '5px', alignItems: 'center' }}>
-          <button className="icon-pill" type="button" onClick=${() => setModal('theme')} title="Customize Night Theme">
+          <button className="icon-pill" type="button" onClick=${() => setModal('theme')} title="Theme">
             <${RawSvg} svg=${ICONS.palette} />
           </button>
           <div className="lang-row">
@@ -100,25 +100,25 @@ export function AuthScreen() {
           <label className="avatar-pill-btn" htmlFor="avatarInput" title="Upload Photo">
             ${avatar
               ? html`<img src=${avatar} alt="Avatar" />`
-              : html`<svg width="22" height="22" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="8" r="3.5" stroke="currentColor" strokeWidth="2" style=${{ color: 'var(--volt)' }}/><path d="M5 19c0-3.3 3.1-5.5 7-5.5s7 2.2 7 5.5" stroke="currentColor" strokeWidth="2" strokeLinecap="round" style=${{ color: 'var(--volt)' }}/></svg>`
+              : html`<svg width="20" height="20" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="8" r="3.5" stroke="currentColor" strokeWidth="2" style=${{ color: 'var(--volt)' }}/><path d="M5 19c0-3.3 3.1-5.5 7-5.5s7 2.2 7 5.5" stroke="currentColor" strokeWidth="2" strokeLinecap="round" style=${{ color: 'var(--volt)' }}/></svg>`
             }
           </label>
-          <label htmlFor="avatarInput" style=${{ fontSize: '0.74rem', color: 'var(--volt)', fontWeight: 800, cursor: 'pointer' }}>${T('uploadPhoto')}</label>
+          <label htmlFor="avatarInput" style=${{ fontSize: '0.73rem', color: 'var(--volt)', fontWeight: 700, cursor: 'pointer' }}>${T('uploadPhoto')}</label>
           <input id="avatarInput" type="file" accept="image/*" style=${{ display: 'none' }} onChange=${async (e) => {
             const file = e.target.files?.[0];
             if (file) setAvatar(await resizeAvatar(file));
           }} />
         </div>
         <h1 className="hero-headline">${APP_CONFIG.GAME_NAME}</h1>
-        <p className="hero-sub">${T('authSub')}</p>
+        <p className="hero-sub">Real-time 2.5D GPS tactical operations suite.</p>
       </div>
 
       <div className="auth-glass">
         <div className="auth-tabs">
-          <button type="button" id="tabPlayerLogin" className=${`auth-tab ${!adminTab ? 'active' : ''}`} onClick=${() => setAdminTab(false)}>Player Login</button>
+          <button type="button" id="tabPlayerLogin" className=${`auth-tab ${!adminTab ? 'active' : ''}`} onClick=${() => setAdminTab(false)}>Player</button>
           <button type="button" id="tabAdminLogin" className=${`auth-tab ${adminTab ? 'active' : ''}`} onClick=${() => setAdminTab(true)}>Admin Access</button>
         </div>
-        <input className="inp" placeholder="Player Name" maxLength=${16} value=${name} onInput=${(e) => setName(e.target.value)} />
+        <input className="inp" placeholder="Callsign / Name" maxLength=${16} value=${name} onInput=${(e) => setName(e.target.value)} />
         <input className="inp" type="email" placeholder="Email" value=${email} onInput=${(e) => setEmail(e.target.value)} />
         <input className="inp" type="password" placeholder="Password (min 4 chars)" value=${password} onInput=${(e) => setPassword(e.target.value)} />
         ${adminTab && html`
@@ -127,7 +127,6 @@ export function AuthScreen() {
         <div className="status-err">${status}</div>
         <button className="cta-volt" type="button" disabled=${busy} onClick=${handleLogin}>
           <span>${T('btnLogin')}</span>
-          <span className="arrows">&gt;&gt;&gt;</span>
         </button>
         <p className="privacy-foot">${T('privacyNote')}</p>
       </div>
@@ -149,76 +148,74 @@ export function HubScreen() {
           `}
         </div>
         <div style=${{ display: 'flex', gap: '5px', alignItems: 'center' }}>
-          <button className="icon-pill" type="button" onClick=${() => setModal('theme')} title="Night Theme & UI">
+          <button className="icon-pill" type="button" onClick=${() => setModal('theme')} title="Theme">
             <${RawSvg} svg=${ICONS.palette} />
           </button>
-          <button className="icon-pill" type="button" onClick=${signOutAction}>${T('btnSignOut')}</button>
+          <button className="icon-pill" type="button" onClick=${signOutAction} title="Sign Out">
+            <${RawSvg} svg=${ICONS.exit} />
+          </button>
         </div>
       </div>
 
       <div className="hero-stack">
-        <h1 className="hero-headline">SELECT NIGHT ARENA</h1>
-        <p className="hero-sub">Pick a game card to play. Matches with 4+ players unlock The Mastermind role!</p>
+        <h1 className="hero-headline">OPERATIONS HUB</h1>
+        <p className="hero-sub">Select an arena mode. Matches with 4+ players unlock The Mastermind.</p>
       </div>
 
       <div className="hub-grid" id="hubGameGrid">
-        <button className="game-box featured" type="button" onClick=${() => selectGameMode('classic')}>
+        <button className="game-box" type="button" onClick=${() => selectGameMode('classic')}>
           <div className="gb-top">
             <div className="gb-icon"><${RawSvg} svg=${ICONS.moon} /></div>
-            <span className="gb-badge">GAME 1 · COTE GRID</span>
+            <span className="gb-badge">GAME 1</span>
           </div>
           <div>
-            <div className="gb-title">WILDERNESS IN THE DARK NIGHT</div>
-            <div className="gb-sub">6×6 Tactical Grid, Designated Spots, Mastermind (4+), Vaults &amp; 30s Gate.</div>
+            <div className="gb-title">WILDERNESS NIGHT</div>
+            <div className="gb-sub">6×6 Grid, Vaults, Mastermind &amp; 30s Gate.</div>
           </div>
         </button>
 
         <button className="game-box coin-keep-box" type="button" onClick=${() => selectGameMode('coin_keep')}>
           <div className="gb-top">
             <div className="gb-icon"><${RawSvg} svg=${ICONS.shield} /></div>
-            <span className="gb-badge">GAME 2 · STEAL LOOP</span>
+            <span className="gb-badge">GAME 2</span>
           </div>
           <div>
-            <div className="gb-title">COIN KEEP: STEAL LOOP</div>
-            <div className="gb-sub">Steal Coins! Hold at end to win. 30s GPS Hide, Global Blackout &amp; 15m Loot.</div>
+            <div className="gb-title">COIN KEEP</div>
+            <div className="gb-sub">Steal Loop, 30s GPS Hide &amp; 15m Loot.</div>
           </div>
         </button>
 
-        <button className="game-box zone-box" type="button" onClick=${() => selectGameMode('zone_war')}>
+        <button className="game-box zone-box" type="button" onClick=${() => selectGameMode('cote_y3v3')}>
           <div className="gb-top">
-            <div className="gb-icon"><${RawSvg} svg=${ICONS.zone} /></div>
-            <span className="gb-badge">ZONE WAR</span>
+            <div className="gb-icon"><${RawSvg} svg=${ICONS.users} /></div>
+            <span className="gb-badge">GAME 3</span>
           </div>
           <div>
-            <div className="gb-title">SECTOR ZERO: ZONES</div>
-            <div className="gb-sub">4 rotating sectors: Safe, Coin Surge &amp; Storm Hazard!</div>
+            <div className="gb-title">EXAM Y3V3 TEAMS</div>
+            <div className="gb-sub">Class A vs B, VIP Leaders &amp; Spot Capture.</div>
           </div>
         </button>
 
-        <button className="game-box blitz-box" type="button" onClick=${() => selectGameMode('blitz')}>
+        <button className="game-box blitz-box" type="button" onClick=${() => selectGameMode('pubg_royale')}>
           <div className="gb-top">
-            <div className="gb-icon"><${RawSvg} svg=${ICONS.zap} /></div>
-            <span className="gb-badge">20m SPRINT</span>
+            <div className="gb-icon"><${RawSvg} svg=${ICONS.crosshair} /></div>
+            <span className="gb-badge">GAME 4</span>
           </div>
           <div>
-            <div className="gb-title">MIDNIGHT BLITZ</div>
-            <div className="gb-sub">Tight 150m grid, rapid drops &amp; intense chases.</div>
+            <div className="gb-title">NIGHTZONE ROYALE</div>
+            <div className="gb-sub">Real-time ballistic aim &amp; shrinking zone.</div>
           </div>
         </button>
 
         <button className="game-box drill-box" type="button" onClick=${() => selectGameMode('solo_drill')}>
           <div className="gb-icon"><${RawSvg} svg=${ICONS.radar} /></div>
           <div style=${{ flex: 1 }}>
-            <div className="gb-title">SHADOW RADAR DRILL (SOLO / 1+)</div>
-            <div className="gb-sub">Practice COTE Grid &amp; zones with a live roaming Bot Shade.</div>
+            <div className="gb-title">RECON DRILL (SOLO TEST)</div>
+            <div className="gb-sub">Calibration &amp; Bot Shade simulation.</div>
           </div>
-          <span className="gb-badge">PRACTICE</span>
+          <span className="gb-badge">1+</span>
         </button>
       </div>
-
-      <button className="btn-ghost" type="button" onClick=${() => setScreen('joinScreen')}>
-        Quick Join With Room Code
-      </button>
     </section>
   `;
 }
@@ -239,14 +236,14 @@ export function ChoiceScreen() {
         <p className="hero-sub">${mode.subtitle}</p>
       </div>
 
-      <div style=${{ display: 'flex', flexDirection: 'column', gap: '12px', marginBottom: '14px' }}>
+      <div style=${{ display: 'flex', flexDirection: 'column', gap: '10px', marginBottom: '12px' }}>
         <button className="choice-card primary" id="goCreateBtn" type="button" onClick=${() => setScreen('setupLobbyScreen')}>
           <h3>${T('btnCreateLobby')}</h3>
-          <p>${T('createSub')}</p>
+          <p>Configure min players, fixed radius, zones &amp; mode rules before inviting.</p>
         </button>
         <button className="choice-card" id="goJoinBtn" type="button" onClick=${() => setScreen('joinScreen')}>
           <h3>${T('btnJoinLobby')}</h3>
-          <p>${T('joinSub')}</p>
+          <p>Enter CAPS invite code, paste link, or upload QR screenshot.</p>
         </button>
       </div>
     </section>
