@@ -1,13 +1,27 @@
-const CACHE_NAME = 'wilderness-v1';
+const CACHE_NAME = 'wilderness-v2';
 const APP_SHELL = [
   '/',
   '/index.html',
-  '/styles.css',
-  '/config.js',
-  '/app.js',
-  '/i18n.js',
-  '/sprites.js',
-  '/certificate.js',
+  '/src/main.js',
+  '/src/config.js',
+  '/src/state/store.js',
+  '/src/i18n/translations.js',
+  '/src/services/supabase.js',
+  '/src/services/gps.js',
+  '/src/services/audio.js',
+  '/src/utils/geo.js',
+  '/src/utils/game-rules.js',
+  '/src/utils/qr.js',
+  '/src/components/map25d.js',
+  '/src/components/sprites.js',
+  '/src/components/notifications.js',
+  '/src/components/chatWidget.js',
+  '/src/components/qrModal.js',
+  '/src/components/certificate.js',
+  '/src/styles/tokens.css',
+  '/src/styles/layout.css',
+  '/src/styles/lobby.css',
+  '/src/styles/game.css',
   '/manifest.webmanifest',
   '/icons/icon-192.png',
   '/icons/icon-512.png'
@@ -32,7 +46,6 @@ self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET' || url.pathname.startsWith('/api/')) return;
   if (url.origin !== self.location.origin) return;
 
-  // Network-first for app shell so updates go live immediately, cache fallback offline
   event.respondWith(
     fetch(event.request)
       .then((res) => {

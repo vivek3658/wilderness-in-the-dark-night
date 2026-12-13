@@ -1,0 +1,55 @@
+:root {
+  --bg: #080a0f;
+  --surface: #11151f;
+  --sheet: #141824;
+  --tile: #1c2130;
+  --border: rgba(255, 255, 255, 0.09);
+  --text: #f8fafc;
+  --muted: #8b95a8;
+  --volt: #c6ff33;
+  --volt-glow: rgba(198, 255, 51, 0.25);
+  --crimson: #ff3b5c;
+  --crimson-soft: rgba(255, 59, 92, 0.18);
+  --amber: #ffb020;
+  --radius-card: 20px;
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html, body {
+  width: 100%;
+  height: 100dvh;
+  overflow: hidden;
+  background: radial-gradient(circle at 50% 25%, #161d2b 0%, #05070b 100%);
+  color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans Devanagari", "Noto Sans Gujarati", sans-serif;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  -webkit-tap-highlight-color: transparent;
+  user-select: none;
+}
+
+input, textarea {
+  user-select: text;
+}
+
+@keyframes pulseRing {
+  0% { transform: scale(0.92); opacity: 0.85; }
+  70% { transform: scale(1.22); opacity: 0.15; }
+  100% { transform: scale(0.92); opacity: 0.85; }
+}
+
+@keyframes coinHover {
+  0%, 100% { transform: translateY(-10px); }
+  50% { transform: translateY(-16px); }
+}
+
+@keyframes slidePopIn {
+  from { opacity: 0; transform: translateY(-14px) scale(0.96); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-  <meta name="theme-color" content="#0c0e13" />
+  <meta name="theme-color" content="#080a0f" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
@@ -11,19 +11,26 @@
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png" />
   <link rel="apple-touch-icon" href="/icons/icon-192.png" />
+  <link rel="preconnect" href="https://esm.sh" crossorigin />
+  <link rel="preconnect" href="https://unpkg.com" crossorigin />
+  <link rel="preconnect" href="https://tiles.openfreemap.org" crossorigin />
   <title>WILDERNESS IN THE DARK NIGHT</title>
   <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" />
-  <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="/src/styles/tokens.css" />
+  <link rel="stylesheet" href="/src/styles/layout.css" />
+  <link rel="stylesheet" href="/src/styles/lobby.css" />
+  <link rel="stylesheet" href="/src/styles/game.css" />
 </head>
 <body>
 <div class="app-shell" id="appShell">
   <div class="dynamic-island"></div>
+  <div class="popup-stack" id="popupStack"></div>
 
-  <!-- SCREEN 1: SIMPLE LOGIN + AVATAR UPLOAD -->
+  <!-- SCREEN 1: AUTH -->
   <section class="screen start-bg active" id="authScreen">
     <div class="start-topbar">
-      <div class="pill-tag">3D NIGHT GPS</div>
-      <button class="install-pill" id="installBtn">⬇ Install App</button>
+      <div class="pill-tag">2.5D NIGHT GPS</div>
+      <button class="install-pill" id="installBtn">⬇ Install</button>
       <div class="lang-row">
         <button class="lang-btn active" data-lang="en">EN</button>
         <button class="lang-btn" data-lang="hi">हिं</button>
@@ -42,7 +49,6 @@
         <label for="avatarInput" style="font-size:0.74rem; color:#c6ff33; font-weight:800; cursor:pointer;" data-t="uploadPhoto">Tap to Upload Photo</label>
         <input type="file" id="avatarInput" accept="image/*" style="display:none;" />
       </div>
-
       <h1 class="hero-headline" id="brandHeader" data-t="authTitle">WILDERNESS IN THE DARK NIGHT</h1>
       <p class="hero-sub" data-t="authSub">Collect 3 Coins. Trust no one. Escape the 30-second Gate before the Shade hunts you down.</p>
     </div>
@@ -51,8 +57,7 @@
       <input class="inp" id="authName" placeholder="Player Name" maxlength="16" autocomplete="name" />
       <input class="inp" id="authEmail" type="email" placeholder="Email" autocomplete="email" />
       <input class="inp" id="authPass" type="password" placeholder="Password (min 4 chars)" autocomplete="current-password" />
-      <div id="authStatus" style="font-size:0.74rem; color:#ff3b5c; min-height:16px;"></div>
-
+      <div id="authStatus" class="status-err"></div>
       <button class="cta-volt" id="loginBtn">
         <span data-t="btnLogin">ENTER THE NIGHT</span>
         <span class="arrows">&gt;&gt;&gt;</span>
@@ -70,23 +75,91 @@
 
     <div class="hero-stack">
       <h1 class="hero-headline" data-t="chooseTitle">CHOOSE MODE</h1>
-      <p class="hero-sub" data-t="chooseSub">Host a new night match or enter a friend’s invite code.</p>
+      <p class="hero-sub" data-t="chooseSub">Configure your night rules first, then invite friends via link or QR.</p>
     </div>
 
-    <div style="display:flex; flex-direction:column; gap:12px; margin-bottom:18px;">
+    <div style="display:flex; flex-direction:column; gap:12px; margin-bottom:14px;">
       <button class="choice-card primary" id="goCreateBtn">
         <h3 data-t="btnCreateLobby">CREATE LOBBY</h3>
-        <p data-t="createSub">Generate invite code, set duration &amp; start the match</p>
+        <p data-t="createSub">Choose terrain, duration, capture rule &amp; radius first</p>
       </button>
-
       <button class="choice-card" id="goJoinBtn">
         <h3 data-t="btnJoinLobby">JOIN LOBBY</h3>
-        <p data-t="joinSub">Enter an invite code to join friends</p>
+        <p data-t="joinSub">Enter code, paste invite link, or scan QR code</p>
       </button>
     </div>
   </section>
 
-  <!-- SCREEN 3: JOIN BY INVITE CODE -->
+  <!-- SCREEN 3A: PRE-LOBBY SETTINGS SETUP (DECIDE ALL SETTINGS BEFORE CREATING LOBBY) -->
+  <section class="screen" id="setupLobbyScreen">
+    <div class="lobby-wrap">
+      <div class="start-topbar">
+        <button class="icon-pill" id="setupBackBtn" data-t="btnBack">Back</button>
+        <div class="pill-tag">PRE-LOBBY SETUP</div>
+      </div>
+
+      <div class="hero-stack" style="margin:2px 0;">
+        <h2 style="font-size:1.35rem; font-weight:900;" data-t="setupTitle">MATCH SETTINGS</h2>
+        <p class="hero-sub" data-t="setupSub">Lock in all arena rules before generating your invite code.</p>
+      </div>
+
+      <div class="card">
+        <div class="field-label">Squad / Match Title</div>
+        <input class="inp" id="setupMatchName" value="Midnight Heist" maxlength="26" placeholder="Midnight Heist" />
+      </div>
+
+      <div class="card">
+        <div class="field-label">Arena Terrain &amp; Radius</div>
+        <div class="chip-grid" id="setupTerrainChips">
+          <button class="chip on" data-terrain="ground">Open Ground</button>
+          <button class="chip" data-terrain="chali">Street / Chali</button>
+        </div>
+        <div class="chip-grid" id="setupRadiusChips">
+          <button class="chip" data-r="150">150m Tight</button>
+          <button class="chip on" data-r="220">220m Standard</button>
+          <button class="chip" data-r="350">350m Wide</button>
+          <button class="chip" data-r="500">500m Epic</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="field-label">Match Duration &amp; Max Squad</div>
+        <div class="chip-grid" id="setupDurChips">
+          <button class="chip" data-m="20">20m</button>
+          <button class="chip" data-m="40">40m</button>
+          <button class="chip on" data-m="60">60m Max</button>
+        </div>
+        <div class="chip-grid" id="setupCapChips">
+          <button class="chip on" data-cap="20">2–20 Players</button>
+          <button class="chip" data-cap="50">Up to 50</button>
+          <button class="chip" data-cap="100">Up to 100</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="field-label">Capture / Kill &amp; GPS Precision</div>
+        <div class="chip-grid" id="setupKillChips">
+          <button class="chip on" data-kill="eliminate">Capture / Kill (Eliminate)</button>
+          <button class="chip" data-kill="convert">Capture (Convert to Shade)</button>
+        </div>
+        <div class="chip-grid" id="setupGpsChips">
+          <button class="chip on" data-gps="precise">Strict Phone GPS</button>
+          <button class="chip" data-gps="tolerant">Mixed Laptop + Phone</button>
+        </div>
+        <div class="chip-grid" id="setupSkipChips">
+          <button class="chip on" data-skip="1">Allow Skip 30s Timer</button>
+          <button class="chip" data-skip="0">Lock 30s Timer</button>
+        </div>
+      </div>
+
+      <button class="cta-volt" id="confirmCreateLobbyBtn">
+        <span data-t="btnCreateRoomNow">CREATE LOBBY &amp; INVITE</span>
+        <span class="arrows">&gt;&gt;&gt;</span>
+      </button>
+    </div>
+  </section>
+
+  <!-- SCREEN 3B: JOIN BY INVITE CODE, LINK OR QR -->
   <section class="screen start-bg" id="joinScreen">
     <div class="start-topbar">
       <button class="icon-pill" id="joinBackBtn" data-t="btnBack">Back</button>
@@ -94,56 +167,65 @@
     </div>
 
     <div class="auth-glass" style="margin-top:auto; margin-bottom:auto;">
-      <div class="field-label" data-t="joinEnterCode">Enter Invite Code</div>
-      <input class="invite-code-box" id="joinCodeInput" placeholder="NIGHT-404" maxlength="12" />
-      <div id="joinStatus" style="font-size:0.74rem; color:#ff3b5c; min-height:14px;"></div>
+      <div class="field-label" data-t="joinEnterCode">Enter Invite Code or Link</div>
+      <input class="invite-code-box" id="joinCodeInput" placeholder="NIGHT-404" maxlength="120" />
+      <div id="joinStatus" class="status-err"></div>
       <button class="cta-volt" id="joinConfirmBtn">
         <span data-t="btnJoinRoom">JOIN ROOM</span>
         <span class="arrows">&gt;&gt;&gt;</span>
       </button>
+      <button class="btn-ghost" id="openQrScanBtn">📷 <span data-t="btnScanQr">SCAN QR CODE</span></button>
     </div>
   </section>
 
-  <!-- SCREEN 4: ACTIVE LOBBY -->
+  <!-- SCREEN 4: ACTIVE LOBBY (INVITE, SETTINGS SUMMARY, ROSTER, GPS CHECK, CHAT) -->
   <section class="screen" id="lobbyScreen">
     <div class="lobby-wrap">
-      <div class="start-topbar" style="padding:0 2px;">
+      <div class="start-topbar">
         <div class="pill-tag" id="lobbyRoleBadge">HOST</div>
+        <div class="pill-tag" id="lobbyMatchTitlePill">MIDNIGHT HEIST</div>
         <button class="icon-pill danger" id="leaveLobbyBtn" data-t="btnLeaveLobby">Leave Lobby</button>
       </div>
 
       <div class="card">
-        <div class="field-label" data-t="lobInvite">Invite Code (Share With Friends)</div>
+        <div class="field-label" data-t="lobInvite">Invite Friends (Share Link or QR)</div>
         <div class="invite-row">
           <div class="invite-code-box" id="lobbyCodeDisplay">NIGHT-404</div>
-          <button class="chip on" id="copyInviteBtn" data-t="btnCopy">Copy Link</button>
+          <button class="chip on" id="shareInviteBtn" data-t="btnShareInvite">Share / QR</button>
+          <button class="chip" id="copyInviteBtn" data-t="btnCopy">Copy Link</button>
         </div>
       </div>
 
-      <div class="card" id="hostSettingsCard">
-        <div class="field-label" data-t="lblTerrain">Arena &amp; Match Time (Max 60m)</div>
-        <div class="chip-grid" id="terrainChips">
-          <button class="chip on" data-terrain="ground">Open Ground</button>
-          <button class="chip" data-terrain="chali">Street / Chali</button>
-        </div>
-        <div class="chip-grid" id="durChips">
-          <button class="chip" data-m="20">20m</button>
-          <button class="chip" data-m="40">40m</button>
-          <button class="chip on" data-m="60">60m Max</button>
-        </div>
-        <div class="chip-grid" id="capChips">
-          <button class="chip on" data-cap="20">2–20 Players</button>
-          <button class="chip" data-cap="50">Up to 50</button>
-          <button class="chip" data-cap="100">Up to 100</button>
+      <div class="card">
+        <div class="field-label" data-t="lblTerrain">Locked Arena Rules</div>
+        <div class="settings-summary" id="lobbySettingsSummary"></div>
+        <div class="gps-banner" id="lobbyGpsBanner">
+          <span id="lobbyGpsText">Checking GPS accuracy...</span>
+          <button class="chip" id="calibrateHostBtn" style="display:none; padding:4px 9px;">Snap Near Host</button>
         </div>
       </div>
 
-      <div class="card" style="flex:1; min-height:110px;">
-        <div class="field-label"><span data-t="lblRoster">Players Joined</span> (<span id="rosterCount">0</span>)</div>
+      <div class="card">
+        <div class="field-label"><span data-t="lblRoster">Players Joined</span><span><span id="rosterCount">0</span>/<span id="rosterCap">20</span></span></div>
         <div class="roster-grid" id="rosterGrid"></div>
       </div>
 
-      <div id="lobbyError" style="font-size:0.74rem; color:#ff3b5c; text-align:center; min-height:14px;"></div>
+      <div class="card chat-card">
+        <div class="field-label" data-t="lblChat">Squad Lobby Chat</div>
+        <div class="chat-feed" id="lobbyChatFeed"></div>
+        <div class="chat-quick-row">
+          <button class="chat-quick-btn lobby-q" data-msg="Ready!">Ready!</button>
+          <button class="chat-quick-btn lobby-q" data-msg="Wait 30s">Wait 30s</button>
+          <button class="chat-quick-btn lobby-q" data-msg="GPS locked">GPS locked</button>
+          <button class="chat-quick-btn lobby-q" data-msg="Start match!">Start match!</button>
+        </div>
+        <div class="chat-input-row">
+          <input class="inp" id="lobbyChatInput" placeholder="Message squad..." maxlength="160" />
+          <button class="chat-send-btn" id="lobbyChatSendBtn">Send</button>
+        </div>
+      </div>
+
+      <div id="lobbyError" class="status-err" style="text-align:center;"></div>
 
       <button class="cta-volt" id="startMatchBtn">
         <span data-t="btnStartMatch">START MATCH (30s PREP)</span>
@@ -153,7 +235,7 @@
     </div>
   </section>
 
-  <!-- SCREEN 5: 3D GPS MAP + DOCKED BOTTOM SHEET -->
+  <!-- SCREEN 5: 2.5D GAMIFIED MAP + TACTICAL HUD + BOTTOM SHEET -->
   <section class="screen" id="gameScreen">
     <div class="game-layout">
       <div class="map-viewport">
@@ -162,12 +244,16 @@
         <div class="mist-border" id="mistBorder"></div>
 
         <div class="map-topbar">
-          <div class="mini-avatar" id="hudAvatar">A</div>
-          <div class="glass-pill" id="timerPill">60:00</div>
-          <div class="glass-pill danger" id="bpmPill">68 BPM</div>
+          <div class="hud-left-cluster">
+            <div class="mini-avatar" id="hudAvatar">A</div>
+            <div class="glass-pill" id="timerPill">60:00</div>
+            <div class="glass-pill danger" id="bpmPill">68 BPM</div>
+            <div class="glass-pill" id="gpsAccPill">GPS</div>
+          </div>
           <div class="top-tools">
             <button class="icon-pill on" id="followGpsBtn" title="Auto-Follow GPS">🎯</button>
-            <button class="icon-pill on" id="toggle3dBtn">3D</button>
+            <button class="icon-pill on" id="toggle3dBtn">2.5D</button>
+            <button class="icon-pill" id="toggleGameChatBtn">💬<span class="badge-dot" id="chatUnreadBadge">0</span></button>
             <button class="icon-pill danger" id="leaveGameBtn" data-t="btnLeaveGame">Leave</button>
           </div>
         </div>
@@ -176,11 +262,29 @@
           <span id="gateText">30s EXIT GATE OPEN!</span>
           <span id="gateClock">30s</span>
         </div>
+
+        <!-- Collapsible In-Game Tactical Chat Drawer -->
+        <div class="game-chat-drawer" id="gameChatDrawer">
+          <div class="field-label">
+            <span>SQUAD COMMS</span>
+            <button class="icon-pill" id="closeGameChatBtn" style="padding:2px 8px;">✕</button>
+          </div>
+          <div class="chat-feed" id="gameChatFeed"></div>
+          <div class="chat-quick-row">
+            <button class="chat-quick-btn game-q" data-msg="⚠️ Shade near me!">⚠️ Shade near</button>
+            <button class="chat-quick-btn game-q" data-msg="🏦 Heading to Vault A">🏦 Vault A</button>
+            <button class="chat-quick-btn game-q" data-msg="🪙 Coin spotted!">🪙 Coin here</button>
+            <button class="chat-quick-btn game-q" data-msg="🚪 Run to Gate!">🚪 Gate!</button>
+          </div>
+          <div class="chat-input-row">
+            <input class="inp" id="gameChatInput" placeholder="Send tactical alert..." maxlength="160" />
+            <button class="chat-send-btn" id="gameChatSendBtn">Send</button>
+          </div>
+        </div>
       </div>
 
       <div class="bottom-sheet">
         <div class="sheet-handle"></div>
-
         <div class="sheet-stats">
           <div>
             <div class="big-dist" id="nearestDist">-- <small>m</small></div>
@@ -203,15 +307,24 @@
           <span id="coinClock" style="color:#c6ff33; font-family:monospace; font-weight:800;">2:00</span>
         </div>
 
-        <div class="tile-grid" id="actionDock"></div>
+        <div class="tile-grid" id="actionDock">
+          <button class="act-tile" id="actTile0" type="button"><span class="ico">🔦</span><span class="lbl">Light</span><span class="sub">--</span></button>
+          <button class="act-tile" id="actTile1" type="button"><span class="ico">⚡</span><span class="lbl">Action</span><span class="sub">--</span></button>
+          <button class="act-tile" id="actTile2" type="button"><span class="ico">🛡️</span><span class="lbl">Vault</span><span class="sub">--</span></button>
+        </div>
       </div>
 
-      <!-- 30s Synchronized Start Countdown Modal -->
+      <!-- 30s Synchronized Start Countdown Modal + Skip Timer -->
       <div class="modal-overlay" id="countdownModal" style="justify-content:center; align-items:center; text-align:center;">
         <div class="pill-tag" data-t="scatterTitle">MATCH STARTING IN</div>
         <div class="countdown-num" id="prepTimerNum">30</div>
         <div class="role-reveal-pill" id="prepRolePill">RUNNER</div>
         <p class="hero-sub" id="prepRoleSub" data-t="scatterSub">Runners scatter now! Remember your secret role.</p>
+        <button class="cta-volt" id="skipTimerBtn" style="margin-top:8px; display:none;">
+          <span data-t="btnSkipTimer">SKIP TIMER &amp; START NOW</span>
+          <span class="arrows">&gt;&gt;&gt;</span>
+        </button>
+        <div id="skipWaitingHint" class="hero-sub" style="display:none; font-size:0.72rem;">Host can skip the prep countdown at any time.</div>
       </div>
 
       <!-- Leave Confirmation Modal -->
@@ -227,7 +340,7 @@
 
       <!-- End Match Certificate Modal -->
       <div class="modal-overlay" id="certModal">
-        <div class="start-topbar" style="padding:0;">
+        <div class="start-topbar">
           <div class="pill-tag" data-t="certTitle">MATCH RECORD</div>
           <span id="certOutcomeBadge" class="glass-pill volt">ESCAPED</span>
         </div>
@@ -242,10 +355,40 @@
       </div>
     </div>
   </section>
+
+  <!-- GLOBAL MODAL: INVITE SHARE + QR CODE -->
+  <div class="modal-overlay" id="inviteModal" style="justify-content:center; text-align:center;">
+    <div class="start-topbar">
+      <div class="pill-tag">INVITE SQUAD</div>
+      <button class="icon-pill" id="closeInviteModalBtn">✕</button>
+    </div>
+    <h2 style="font-size:1.25rem; font-weight:900;">Scan QR or Share Link</h2>
+    <div class="qr-box" id="qrContainer"></div>
+    <div class="invite-code-box" id="inviteModalCode">NIGHT-404</div>
+    <input class="inp" id="inviteLinkInput" readonly style="font-size:0.74rem; text-align:center;" />
+    <button class="cta-volt" id="modalCopyLinkBtn">
+      <span>COPY INVITE LINK</span>
+      <span class="arrows">&gt;&gt;&gt;</span>
+    </button>
+    <button class="btn-ghost" id="modalNativeShareBtn">📤 Share via System Sheet</button>
+    <a class="btn-ghost" id="waShareBtn" href="#" target="_blank" rel="noopener noreferrer">💬 Share on WhatsApp</a>
+  </div>
+
+  <!-- GLOBAL MODAL: QR CODE SCANNER -->
+  <div class="modal-overlay" id="qrScanModal" style="justify-content:center; text-align:center;">
+    <div class="start-topbar">
+      <div class="pill-tag">SCAN QR INVITE</div>
+      <button class="icon-pill" id="closeQrScanBtn">✕</button>
+    </div>
+    <div class="qr-video-wrap">
+      <video id="qrVideo" playsinline muted></video>
+    </div>
+    <p class="hero-sub" id="qrScanStatus">Starting camera...</p>
+    <button class="btn-ghost" id="cancelQrScanBtn">Enter Code Manually</button>
+  </div>
 </div>
 
 <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
-<script src="config.js"></script>
-<script type="module" src="app.js"></script>
+<script type="module" src="/src/main.js"></script>
 </body>
 </html>
