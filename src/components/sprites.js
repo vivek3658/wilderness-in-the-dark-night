@@ -43,25 +43,27 @@ export function playerMarkerHtml(role, isMe, pocket, label, headingDeg = 0, isCo
     </div>`;
 }
 
-export function coinMarkerHtml(isDecoy = false) {
+export function coinMarkerHtml(isDecoy = false, distM = null) {
+  const distTag = Number.isFinite(distM) ? ` · ${Math.round(distM)}m` : '';
   return `
-    <div class="map-tag-wrap is-25d coin-float">
-      <div class="map-pill-label ${isDecoy ? 'indigo' : 'volt'}">${isDecoy ? 'SIGNAL?' : 'COIN'}</div>
+    <div class="map-tag-wrap is-25d coin-float clickable">
+      <div class="map-pill-label ${isDecoy ? 'indigo' : 'volt'}">${isDecoy ? 'SIGNAL?' : `COIN${distTag}`}</div>
       <div class="coin-25d">
-        <svg width="26" height="26" viewBox="0 0 28 28" xmlns="http://www.w3.org/2000/svg">
-          <ellipse cx="14" cy="24" rx="8" ry="2.6" fill="rgba(0,0,0,0.55)"/>
-          <circle cx="14" cy="13" r="10.5" fill="${isDecoy ? 'rgba(168,85,247,0.28)' : 'rgba(198,255,51,0.22)'}"/>
-          <circle cx="14" cy="13" r="8" fill="${isDecoy ? '#a855f7' : '#c6ff33'}" stroke="#0c0e13" stroke-width="2"/>
-          <text x="14" y="16.5" font-size="10" font-weight="900" text-anchor="middle" fill="#0c0e13" font-family="monospace">$</text>
+        <svg width="30" height="30" viewBox="0 0 28 28" xmlns="http://www.w3.org/2000/svg">
+          <ellipse cx="14" cy="24" rx="8.5" ry="2.8" fill="rgba(0,0,0,0.65)"/>
+          <circle cx="14" cy="13" r="11.5" fill="${isDecoy ? 'rgba(168,85,247,0.32)' : 'rgba(198,255,51,0.28)'}"/>
+          <circle cx="14" cy="13" r="8.5" fill="${isDecoy ? '#a855f7' : '#c6ff33'}" stroke="#0c0e13" stroke-width="2"/>
+          <text x="14" y="16.5" font-size="10.5" font-weight="900" text-anchor="middle" fill="#0c0e13" font-family="monospace">$</text>
         </svg>
       </div>
     </div>`;
 }
 
-export function lootCrateHtml(label = 'LOOT') {
+export function lootCrateHtml(label = 'LOOT', distM = null) {
+  const distTag = Number.isFinite(distM) ? ` · ${Math.round(distM)}m` : '';
   return `
-    <div class="map-tag-wrap is-25d coin-float">
-      <div class="map-pill-label amber">${escapeHtml(label)}</div>
+    <div class="map-tag-wrap is-25d coin-float clickable">
+      <div class="map-pill-label amber">${escapeHtml(label)}${distTag}</div>
       <svg width="30" height="30" viewBox="0 0 32 32" xmlns="http://www.w3.org/2000/svg">
         <ellipse cx="16" cy="28" rx="9" ry="2.8" fill="rgba(0,0,0,0.6)"/>
         <rect x="5" y="5" width="22" height="20" rx="4" fill="#181524" stroke="#f59e0b" stroke-width="2.2"/>
@@ -71,11 +73,12 @@ export function lootCrateHtml(label = 'LOOT') {
     </div>`;
 }
 
-export function vaultMarkerHtml(id) {
+export function vaultMarkerHtml(id, distM = null) {
   const safeId = escapeHtml(id);
+  const distTag = Number.isFinite(distM) ? ` · ${Math.round(distM)}m` : '';
   return `
-    <div class="map-tag-wrap is-25d">
-      <div class="map-pill-label">VAULT ${safeId}</div>
+    <div class="map-tag-wrap is-25d clickable">
+      <div class="map-pill-label">VAULT ${safeId}${distTag}</div>
       <svg width="32" height="34" viewBox="0 0 34 36" xmlns="http://www.w3.org/2000/svg">
         <ellipse cx="17" cy="32" rx="11" ry="3" fill="rgba(0,0,0,0.6)"/>
         <polygon points="17,2 30,9 30,24 17,31 4,24 4,9" fill="#111622" stroke="#c6ff33" stroke-width="2"/>

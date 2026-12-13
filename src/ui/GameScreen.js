@@ -16,6 +16,8 @@ import {
   mapEngine,
   renderMap,
   getNearestTarget,
+  selectNavTarget,
+  toggleCountdownMinimized,
   handleMapClick,
   performGameAction,
   setManualAimHeading,
@@ -46,7 +48,8 @@ export function GameScreen() {
         is3D: s.is3D,
         radiusM: s.settings.arenaRadiusM,
         onUserDrag: () => { s.followGps = false; notifyStore(); },
-        onMapClick: handleMapClick
+        onMapClick: handleMapClick,
+        onObjectiveClick: selectNavTarget
       });
       renderMap();
     }
@@ -315,6 +318,12 @@ export function GameScreen() {
             `}
           </div>
 
+          ${s.prepLeft > 0 && s.countdownDismissed && html`
+            <button type="button" className="prep-float-pill" onClick=${toggleCountdownMinimized}>
+              SCATTER: ${s.prepLeft}s · TAP
+            </button>
+          `}
+
           ${s.gate && html`
             <div className=${`gate-pill show ${s.gate.lastHope ? 'lasthope' : ''}`}>
               <span>${s.gate.lastHope ? 'FINAL 20% GATE — ANYONE CAN EXIT!' : 'VANGUARD GATE OPEN (3/3 ONLY)'}</span>
@@ -386,6 +395,29 @@ export function GameScreen() {
             <span style=${{ color: 'var(--volt)', fontFamily: 'monospace', fontWeight: 800 }}>${cm}:${cs}</span>
           </div>
 
+          ${!isPubg && !isCoinKeep && !isY3V3 && (s.coins.length > 0 || s.vaults.length > 0) && me && html`
+            <div className="obj-quick-bar">
+              ${s.coins.slice(0, 4).map((c, idx) => {
+                const dist = Math.round(haversineM(me.pos, c.pos));
+                const active = s.navTargetOverride?.kind === 'coin' && s.navTargetOverride?.id === c.id;
+                return html`
+                  <button key=${`oc-${c.id}`} type="button" className=${`obj-chip ${active ? 'on' : ''}`} onClick=${() => selectNavTarget({ kind: 'coin', id: c.id, pos: c.pos, label: `Coin #${idx + 1}` })}>
+                    🪙 Coin · ${dist}m
+                  </button>
+                `;
+              })}
+              ${s.vaults.map((v) => {
+                const dist = Math.round(haversineM(me.pos, v.pos));
+                const active = s.navTargetOverride?.kind === 'vault' && s.navTargetOverride?.id === v.id;
+                return html`
+                  <button key=${`ov-${v.id}`} type="button" className=${`obj-chip ${active ? 'on' : ''}`} onClick=${() => selectNavTarget({ kind: 'vault', id: v.id, pos: v.pos, label: `Vault ${v.id}` })}>
+                    🛡️ Vault ${v.id} · ${dist}m
+                  </button>
+                `;
+              })}
+            </div>
+          `}
+
           <div className="tile-grid">
             ${tiles.map((t, idx) => html`
               <button key=${idx} type="button" className=${`act-tile ${t.variant}`} disabled=${t.disabled} onClick=${() => performGameAction(idx)}>
@@ -397,8 +429,8 @@ export function GameScreen() {
           </div>
         </div>
 
-        <!-- 30s Synchronized Start Countdown Modal + Skip Timer -->
-        ${s.prepLeft > 0 && html`
+        <!-- Interactive Synchronized Start Countdown Modal (Never traps players waiting!) -->
+        ${s.prepLeft > 0 && !s.countdownDismissed && html`
           <div className="modal-overlay show" id="countdownModal" style=${{ justifyContent: 'center', alignItems: 'center', textAlign: 'center' }}>
             <div className="pill-tag">${T('scatterTitle')}</div>
             <div className="countdown-num">${s.prepLeft}</div>
@@ -416,7 +448,7 @@ export function GameScreen() {
                     ? 'Wait for countdown, then hunt & Capture/Kill Runners!'
                     : isMastermind
                       ? 'You are THE MASTERMIND (4+ players)! Plant grid decoys, scan intel & jam rivals.'
-                      : 'Runners scatter now! Collect 3 Coins & deposit in Vaults!'}
+                      : 'Runners scatter now! Tap any Coin on the map to navigate!'}
             </p>
             ${(s.isHost || s.user?.isAdmin) && s.settings.allowSkipTimer && html`
               <button className="cta-volt" id="skipTimerBtn" type="button" onClick=${skipCountdownTimer} style=${{ marginTop: '8px' }}>
@@ -424,7 +456,10 @@ export function GameScreen() {
                 <span className="arrows">&gt;&gt;&gt;</span>
               </button>
             `}
-            <button className="btn-ghost" type="button" onClick=${() => leaveCurrentRoom('manual')} style=${{ marginTop: '8px' }}>
+            <button className="btn-ghost" type="button" onClick=${toggleCountdownMinimized} style=${{ marginTop: '8px', borderColor: 'var(--volt)', color: 'var(--volt)' }}>
+              Explore 2.5D Map While Timer Runs
+            </button>
+            <button className="btn-ghost" type="button" onClick=${() => leaveCurrentRoom('manual')} style=${{ marginTop: '6px' }}>
               ${T('btnLeaveGame')}
             </button>
           </div>

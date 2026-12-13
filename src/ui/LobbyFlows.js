@@ -12,6 +12,7 @@ import {
   setModal,
   updateSettings,
   setExamPreference,
+  toggleLobbyReady,
   createLobbyAndEnter,
   joinLobbyRoom,
   calibrateNearHost,
@@ -376,7 +377,7 @@ export function LobbyScreen() {
                 <div key=${p.clientId || p.id} className="roster-card">
                   ${p.avatar ? html`<img src=${p.avatar} alt=${p.name} />` : html`<div className="roster-fallback">${(p.name || 'P')[0].toUpperCase()}</div>`}
                   <div className="roster-info">
-                    <div className="roster-name">${p.name}${p.isHost ? ' ★' : ''}${p.isAdmin ? ' 👑' : ''}</div>
+                    <div className="roster-name">${p.name}${p.isHost ? ' ★' : ''}${p.isAdmin ? ' 👑' : ''}${p.isReady ? ' ✅' : ''}</div>
                     <div className="roster-gps">${badge.text}${examTag}</div>
                   </div>
                 </div>
@@ -421,7 +422,14 @@ export function LobbyScreen() {
                   <span>${check.ok ? T('btnStartMatch') : `NEED MIN ${cfg.gameMode === 'solo_drill' ? 1 : cfg.minPlayers} PLAYERS (${s.roster.length}/${cfg.minPlayers})`}</span>
                 </button>
               `
-            : html`<div className="waiting-box">${T('waitingHost')}</div>`;
+            : html`
+                <div style=${{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
+                  <button type="button" className=${s.isReady ? 'cta-volt' : 'btn-ghost'} onClick=${toggleLobbyReady}>
+                    ${s.isReady ? 'READY ✓' : 'TAP READY'}
+                  </button>
+                  <div className="waiting-box">${T('waitingHost')}</div>
+                </div>
+              `;
         })()}
       </div>
     </section>

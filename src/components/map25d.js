@@ -42,11 +42,14 @@ export class TacticalMap25D {
     this.lerpFrame = null;
     this.onUserDrag = null;
     this.onMapClick = null;
+    this.onObjectiveClick = null;
+    this.lastRenderArgs = null;
   }
 
-  init({ containerEl = null, center, is3D = true, radiusM = 220, onUserDrag, onMapClick }) {
+  init({ containerEl = null, center, is3D = true, radiusM = 220, onUserDrag, onMapClick, onObjectiveClick }) {
     this.onUserDrag = onUserDrag;
     this.onMapClick = onMapClick;
+    this.onObjectiveClick = onObjectiveClick;
     this.radiusM = radiusM;
     this.center = center;
 
@@ -79,7 +82,10 @@ export class TacticalMap25D {
         }
       });
 
-      this.map.on('style.load', () => this.setupLayers());
+      this.map.on('style.load', () => {
+        this.setupLayers();
+        if (this.lastRenderArgs) this.renderEntities(this.lastRenderArgs);
+      });
       this.map.on('dragstart', () => { if (this.onUserDrag) this.onUserDrag(); });
       this.map.on('click', (e) => { if (this.onMapClick) this.onMapClick([e.lngLat.lat, e.lngLat.lng]); });
       this.startLerpLoop();
@@ -207,6 +213,20 @@ export class TacticalMap25D {
       type: 'line',
       paint: { 'line-color': '#ff3b5c', 'line-width': 3, 'line-opacity': 0.85 }
     });
+
+    // Ground-pinned WebGL Coin & Loot Halo Layers (never disappear during 2.5D tilt)
+    this.upsertGeoSource('coins-ground-src', { type: 'FeatureCollection', features: [] }, {
+      id: 'coins-ground-halo',
+      type: 'circle',
+      paint: {
+        'circle-radius': 16,
+        'circle-color': '#c6ff33',
+        'circle-opacity': 0.25,
+        'circle-stroke-width': 2,
+        'circle-stroke-color': '#c6ff33',
+        'circle-stroke-opacity': 0.85
+      }
+    });
   }
 
   upsertGeoSource(sourceId, data, layerSpec) {
@@ -276,19 +296,29 @@ export class TacticalMap25D {
     this.lerpFrame = requestAnimationFrame(tick);
   }
 
-  syncMarker(key, pos, html, sig, interpolate = false) {
+  syncMarker(key, pos, html, sig, interpolate = false, onClick = null) {
     if (!this.map || !pos) return;
+    const bindClick = (el) => {
+      if (onClick && el) {
+        el.onclick = (ev) => {
+          ev.stopPropagation();
+          onClick();
+        };
+      }
+    };
     const existing = this.markerCache.get(key);
     if (existing) {
       if (existing.sig !== sig) {
         const tmp = document.createElement('div');
         tmp.innerHTML = html.trim();
         const nextEl = tmp.firstElementChild;
+        bindClick(nextEl);
         existing.marker.remove();
         const m = new maplibregl.Marker({ element: nextEl, anchor: 'bottom' }).setLngLat([pos[1], pos[0]]).addTo(this.map);
         this.markerCache.set(key, { marker: m, el: nextEl, sig, currentPos: pos, targetPos: pos });
         return;
       }
+      bindClick(existing.el);
       if (interpolate) existing.targetPos = pos;
       else {
         existing.currentPos = pos;
@@ -301,18 +331,21 @@ export class TacticalMap25D {
     const tmp = document.createElement('div');
     tmp.innerHTML = html.trim();
     const el = tmp.firstElementChild;
+    bindClick(el);
     const marker = new maplibregl.Marker({ element: el, anchor: 'bottom' }).setLngLat([pos[1], pos[0]]).addTo(this.map);
     this.markerCache.set(key, { marker, el, sig, currentPos: pos, targetPos: pos });
   }
 
-  renderEntities({
-    me, players, vaults, coins, gate, owPing,
-    zones = [], grid = null, designatedCellId = null, decoys = [], lootCrates = [],
-    gameMode = 'classic', globalShutdown = false, radarReveal = false,
-    safeZoneRadiusM = null, aimHeadingDeg = 0, aimRangeM = 85, aimHalfConeDeg = 11,
-    showGrid = true, revealAllScan = false, jammed = false,
-    nearestTarget, hiddenDark, accuracyM = 0, headingDeg = 0
-  }) {
+  renderEntities(args) {
+    this.lastRenderArgs = args;
+    const {
+      me, players, vaults, coins, gate, owPing,
+      zones = [], grid = null, designatedCellId = null, decoys = [], lootCrates = [],
+      gameMode = 'classic', globalShutdown = false, radarReveal = false,
+      safeZoneRadiusM = null, aimHeadingDeg = 0, aimRangeM = 85, aimHalfConeDeg = 11,
+      showGrid = true, revealAllScan = false, jammed = false,
+      nearestTarget, hiddenDark, accuracyM = 0, headingDeg = 0
+    } = args;
     if (!this.map) return;
 
     const myCell = grid && me ? getGridCellForPos(me.pos, grid) : null;
@@ -372,47 +405,60 @@ export class TacticalMap25D {
       );
     }
 
+    if (this.map.getSource('coins-ground-src')) {
+      const coinPts = [];
+      for (const c of coins) {
+        if (Array.isArray(c.pos)) coinPts.push({ type: 'Feature', geometry: { type: 'Point', coordinates: [c.pos[1], c.pos[0]] } });
+      }
+      for (const d of decoys) {
+        if (Array.isArray(d.pos)) coinPts.push({ type: 'Feature', geometry: { type: 'Point', coordinates: [d.pos[1], d.pos[0]] } });
+      }
+      this.map.getSource('coins-ground-src').setData({ type: 'FeatureCollection', features: coinPts });
+    }
+
     const activeKeys = new Set();
 
-    if (showGrid && grid && designatedCellId && !hiddenDark && (gameMode === 'classic' || gameMode === 'cote_y3v3')) {
+    if (showGrid && grid && designatedCellId && (gameMode === 'classic' || gameMode === 'cote_y3v3')) {
       const cell = grid.cells.find((c) => c.id === designatedCellId);
       if (cell) {
         const key = `spot-${cell.id}`;
         activeKeys.add(key);
-        this.syncMarker(key, cell.center, designatedSpotHtml(cell.id), key, false);
+        this.syncMarker(key, cell.center, designatedSpotHtml(cell.id), key, false, () => this.onObjectiveClick?.({ kind: 'spot', id: cell.id, pos: cell.center, label: `Spot ${cell.id}` }));
       }
     }
 
-    if (!hiddenDark) {
-      for (const d of decoys) {
-        const key = `decoy-${d.id}`;
-        activeKeys.add(key);
-        this.syncMarker(key, d.pos, coinMarkerHtml(true), key, false);
-      }
-      for (const lc of lootCrates) {
-        const key = `loot-${lc.id}`;
-        activeKeys.add(key);
-        this.syncMarker(key, lc.pos, lootCrateHtml(lc.label || 'LOOT'), key, false);
-      }
-      for (const z of zones) {
-        if (z.state === 'neutral') continue;
-        const key = `zone-${z.id}`;
-        const sig = `${z.id}-${z.state}`;
-        const cls = z.state === 'storm' ? 'crimson' : z.state === 'safe' ? 'volt' : '';
-        const lbl = z.state === 'storm' ? `${z.id} · STORM` : z.state === 'surge' ? `${z.id} · SURGE` : `${z.id} · SAFE`;
-        activeKeys.add(key);
-        this.syncMarker(key, z.center, `<div class="map-tag-wrap"><div class="map-pill-label ${cls}">${lbl}</div></div>`, sig, false);
-      }
-      for (const v of vaults) {
-        const key = `vault-${v.id}`;
-        activeKeys.add(key);
-        this.syncMarker(key, v.pos, vaultMarkerHtml(v.id), key, false);
-      }
-      for (const c of coins) {
-        const key = `coin-${c.id}`;
-        activeKeys.add(key);
-        this.syncMarker(key, c.pos, coinMarkerHtml(false), key, false);
-      }
+    for (const d of decoys) {
+      const key = `decoy-${d.id}`;
+      const dDist = me?.pos ? Math.round(haversineM(me.pos, d.pos)) : null;
+      activeKeys.add(key);
+      this.syncMarker(key, d.pos, coinMarkerHtml(true, dDist), `${key}-${dDist}`, false, () => this.onObjectiveClick?.({ kind: 'decoy', id: d.id, pos: d.pos, label: 'Signal' }));
+    }
+    for (const lc of lootCrates) {
+      const key = `loot-${lc.id}`;
+      const lDist = me?.pos ? Math.round(haversineM(me.pos, lc.pos)) : null;
+      activeKeys.add(key);
+      this.syncMarker(key, lc.pos, lootCrateHtml(lc.label || 'LOOT', lDist), `${key}-${lDist}`, false, () => this.onObjectiveClick?.({ kind: 'loot', id: lc.id, pos: lc.pos, label: lc.label || 'Loot Crate' }));
+    }
+    for (const z of zones) {
+      if (z.state === 'neutral') continue;
+      const key = `zone-${z.id}`;
+      const sig = `${z.id}-${z.state}`;
+      const cls = z.state === 'storm' ? 'crimson' : z.state === 'safe' ? 'volt' : '';
+      const lbl = z.state === 'storm' ? `${z.id} · STORM` : z.state === 'surge' ? `${z.id} · SURGE` : `${z.id} · SAFE`;
+      activeKeys.add(key);
+      this.syncMarker(key, z.center, `<div class="map-tag-wrap"><div class="map-pill-label ${cls}">${lbl}</div></div>`, sig, false);
+    }
+    for (const v of vaults) {
+      const key = `vault-${v.id}`;
+      const vDist = me?.pos ? Math.round(haversineM(me.pos, v.pos)) : null;
+      activeKeys.add(key);
+      this.syncMarker(key, v.pos, vaultMarkerHtml(v.id, vDist), `${key}-${vDist}`, false, () => this.onObjectiveClick?.({ kind: 'vault', id: v.id, pos: v.pos, label: `Vault ${v.id}` }));
+    }
+    for (const c of coins) {
+      const key = `coin-${c.id}`;
+      const cDist = me?.pos ? Math.round(haversineM(me.pos, c.pos)) : null;
+      activeKeys.add(key);
+      this.syncMarker(key, c.pos, coinMarkerHtml(false, cDist), `${key}-${cDist}`, false, () => this.onObjectiveClick?.({ kind: 'coin', id: c.id, pos: c.pos, label: `Coin` }));
     }
 
     if (gate) {

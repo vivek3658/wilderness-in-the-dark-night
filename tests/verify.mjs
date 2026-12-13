@@ -228,7 +228,7 @@ assert.equal(playerMarkerHtml('mastermind', true, 0, 'Me').includes('YOU (MIND)'
 assert.equal(playerMarkerHtml('vip', false, 0, 'Kiyo', 0, false, 'A').includes('Kiyo · A VIP'), true);
 assert.equal(playerMarkerHtml('runner', false, 1, 'Alex', 0, true).includes('COIN · Alex'), true);
 assert.equal(playerMarkerHtml('runner', false, 1, '<script>xss</script>').includes('<script>'), false);
-assert.ok(coinMarkerHtml(true).includes('SIGNAL?') && lootCrateHtml('LOOT').includes('LOOT') && vaultMarkerHtml('A').includes('VAULT A') && gateMarkerHtml(true, 30).includes('ANYONE EXIT') && designatedSpotHtml('C4').includes('SPOT C4'));
+assert.ok(coinMarkerHtml(true).includes('SIGNAL?') && coinMarkerHtml(false, 42).includes('COIN · 42m') && coinMarkerHtml(false, 42).includes('clickable') && lootCrateHtml('LOOT').includes('LOOT') && vaultMarkerHtml('A', 60).includes('VAULT A · 60m') && gateMarkerHtml(true, 30).includes('ANYONE EXIT') && designatedSpotHtml('C4').includes('SPOT C4'));
 
 // ---------------------------------------------------------------------------
 // 5C. Game 3 (COTE Y3V3 Squad Exam) & Game 4 (PUBG Long-Range Ballistics)

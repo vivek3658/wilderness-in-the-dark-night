@@ -38,6 +38,7 @@ export const store = {
   settings: { ...DEFAULT_SETTINGS },
 
   roster: [],
+  isReady: false,
   preferredTeam: 'AUTO',       // 'AUTO' | 'A' | 'B' for COTE Y3V3
   preferredExamRole: 'AUTO',   // 'AUTO' | 'vip' | 'guard' | 'commander' | 'agent'
   lobbyChat: [],
@@ -47,6 +48,8 @@ export const store = {
 
   // Match runtime state
   prepLeft: 0,
+  countdownDismissed: false,
+  navTargetOverride: null,
   totalSec: 3600,
   secLeft: 3600,
   nextCoinSec: APP_CONFIG.COIN_INTERVAL_SEC,
@@ -134,6 +137,8 @@ export function subscribeStore(fn) {
 export function resetMatchRuntime() {
   store.matchId = '';
   store.prepLeft = 0;
+  store.countdownDismissed = false;
+  store.navTargetOverride = null;
   store.nextLootSec = (store.settings.lootIntervalMins || 15) * 60;
   store.zonePhase = 0;
   store.nextZoneShiftSec = store.settings.zoneShiftSec || 90;

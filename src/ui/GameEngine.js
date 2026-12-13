@@ -183,6 +183,7 @@ function buildPresencePayload() {
     avatar: store.user.avatar || '',
     isHost: store.isHost,
     isAdmin: Boolean(store.user.isAdmin),
+    isReady: Boolean(store.isReady),
     preferredTeam: store.preferredTeam === 'AUTO' ? '' : store.preferredTeam,
     preferredExamRole: store.preferredExamRole === 'AUTO' ? '' : store.preferredExamRole,
     accuracy: Math.round(store.myGps.accuracy || 999),
@@ -196,6 +197,38 @@ export function setExamPreference({ team, role }) {
   if (team !== undefined) store.preferredTeam = team;
   if (role !== undefined) store.preferredExamRole = role;
   store.channel?.updatePresence(buildPresencePayload());
+  notifyStore();
+}
+
+export function toggleLobbyReady() {
+  store.isReady = !store.isReady;
+  sfx.click();
+  store.channel?.updatePresence(buildPresencePayload());
+  notifyStore();
+}
+
+export function toggleCountdownMinimized() {
+  store.countdownDismissed = !store.countdownDismissed;
+  sfx.click();
+  renderMap();
+  notifyStore();
+}
+
+export function selectNavTarget(target) {
+  if (!target || !Array.isArray(target.pos)) {
+    store.navTargetOverride = null;
+    renderMap();
+    notifyStore();
+    return;
+  }
+  store.navTargetOverride = target;
+  store.followGps = false;
+  mapEngine.focusOn(target.pos);
+  const me = store.players.find((p) => p.id === myMatchId());
+  const d = me?.pos ? Math.round(haversineM(me.pos, target.pos)) : null;
+  store.toastText = d !== null ? `Tracking ${target.label} (${d}m)` : `Tracking ${target.label}`;
+  sfx.click();
+  renderMap();
   notifyStore();
 }
 
@@ -351,7 +384,7 @@ function connectLobbyChannel(code) {
           mapById.set(key, {
             id: key, clientId: key, accountId: p.accountId || p.id,
             name: p.name, avatar: p.avatar || '', isHost: Boolean(p.isHost),
-            isAdmin: Boolean(p.isAdmin),
+            isAdmin: Boolean(p.isAdmin), isReady: Boolean(p.isReady),
             preferredTeam: p.preferredTeam || '', preferredExamRole: p.preferredExamRole || '',
             accuracy: p.accuracy ?? 999, pos: p.pos || null, calibrated: Boolean(p.calibrated)
           });
@@ -473,8 +506,10 @@ export function startMatchByHost(onError) {
     ];
 
     const coins = (isCoinKeep || isY3V3 || isPubg) ? [] : [
-      { id: 1, pos: zones.length ? pickSurgeSpawnPoint(store.center, r, zones) : spawnInsideCircle(store.center, r, 15) },
-      { id: 2, pos: spawnInsideCircle(store.center, r, 15) }
+      { id: 1, pos: spawnInsideCircle(store.center, Math.min(55, Math.max(28, r * 0.35)), 12) },
+      { id: 2, pos: zones.length ? pickSurgeSpawnPoint(store.center, r, zones) : spawnInsideCircle(store.center, r, 15) },
+      { id: 3, pos: spawnInsideCircle(store.center, r, 15) },
+      { id: 4, pos: spawnInsideCircle(store.center, r, 15) }
     ];
 
     const lootCrates = isPubg
@@ -1589,6 +1624,25 @@ function gameTick() {
 
 export function getNearestTarget(me) {
   if (!me) return null;
+  if (store.navTargetOverride) {
+    const ov = store.navTargetOverride;
+    let livePos = null;
+    if (ov.kind === 'coin') livePos = store.coins.find((c) => c.id === ov.id)?.pos || null;
+    else if (ov.kind === 'vault') livePos = store.vaults.find((v) => v.id === ov.id)?.pos || null;
+    else if (ov.kind === 'loot') livePos = store.lootCrates.find((l) => l.id === ov.id)?.pos || null;
+    else if (ov.kind === 'spot' && store.grid) livePos = store.grid.cells.find((c) => c.id === store.designatedCellId)?.center || null;
+    if (livePos) {
+      return {
+        pos: livePos,
+        dist: haversineM(me.pos, livePos),
+        arrow: compassDirection(bearingDeg(me.pos, livePos)),
+        label: ov.label,
+        isOverride: true
+      };
+    }
+    store.navTargetOverride = null;
+  }
+
   let target = null, label = 'Scanning', best = Infinity;
   if (store.settings.gameMode === 'pubg_royale') {
     return { pos: store.center, dist: haversineM(me.pos, store.center), arrow: compassDirection(bearingDeg(me.pos, store.center)), label: `Safe Center (${store.safeZoneRadiusM}m)` };
