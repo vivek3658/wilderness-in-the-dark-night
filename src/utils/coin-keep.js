@@ -12,8 +12,18 @@ export const LOOT_ABILITIES = [
   { id: 'steal_boost', label: 'Long-Reach Steal (+10m)', desc: 'Expands steal range by +10m for 25s!' }
 ];
 
-export function assignInitialCoinHolders(players, coinCount = 1, rng = Math.random) {
-  const count = Math.max(1, Math.min(players.length, Number(coinCount) || 1));
+export function computeRecommendedCoinCount(playerCount, ratioPerCoin = 5) {
+  const n = Math.max(1, Number(playerCount) || 1);
+  // High scarcity ratio: e.g. 10 players -> 2 coins (1:5), 2-9 -> 1 coin, 50 -> 10 coins
+  return Math.max(1, Math.min(n - 1 || 1, Math.floor(n / ratioPerCoin)));
+}
+
+export function assignInitialCoinHolders(players, coinCount = 'auto', rng = Math.random) {
+  const requested = (coinCount === 'auto' || coinCount === undefined || coinCount === null)
+    ? computeRecommendedCoinCount(players.length, 5)
+    : Number(coinCount);
+  const maxAllowed = players.length >= 4 ? Math.max(1, Math.floor(players.length / 2)) : players.length;
+  const count = Math.max(1, Math.min(maxAllowed, Math.round(requested) || 1));
   const indices = players.map((_, i) => i);
   for (let i = indices.length - 1; i > 0; i--) {
     const j = Math.floor(rng() * (i + 1));

@@ -201,8 +201,16 @@ export function connectRoomRealtime(roomCode, user, presencePayload, { onPresenc
       const str = JSON.stringify(obj);
       if (ws && ws.readyState === WebSocket.OPEN) {
         ws.send(str);
-      } else if (queue.length < 40) {
-        queue.push(str);
+      } else {
+        if (queue.length < 40) queue.push(str);
+        // Critical events (Start Match, Skip Timer, Chat, Tag) never stall waiting on WS handshake
+        if (obj.kind === 'event' && ['countdown_start', 'countdown_skip', 'lobby_chat'].includes(obj.payload?.type)) {
+          fetch('/api/room/sync', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ roomCode, clientId: myKey, event: obj.payload })
+          }).catch(() => {});
+        }
       }
     };
 

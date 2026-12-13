@@ -65,7 +65,7 @@ export const DEFAULT_SETTINGS = {
   zoneComplexity: false,
   zoneShiftSec: 90,
   allowSkipTimer: true,
-  coinCount: 1,
+  coinCount: 'auto',
   startSelfHideUses: 1,
   maxSelfHideUses: 3,
   selfHideCooldownSec: 45,
@@ -150,7 +150,10 @@ export function sanitizeSettings(raw = {}) {
   const allowSkipTimer = raw.allowSkipTimer !== false;
   const matchName = String(raw.matchName || GAME_MODES[gameMode]?.title || 'Special Exam').trim().slice(0, 28) || 'Special Exam';
 
-  const coinCount = Math.max(1, Math.min(5, Math.round(Number(raw.coinCount) || 1)));
+  const rawCoinCount = raw.coinCount;
+  const coinCount = (rawCoinCount === 'auto' || rawCoinCount === undefined || rawCoinCount === '')
+    ? 'auto'
+    : Math.max(1, Math.min(20, Math.round(Number(rawCoinCount) || 1)));
   const maxSelfHideUses = Math.max(1, Math.min(5, Math.round(Number(raw.maxSelfHideUses) || 3)));
   const startSelfHideUses = Math.max(1, Math.min(maxSelfHideUses, Math.round(Number(raw.startSelfHideUses) || 1)));
   const selfHideCooldownSec = [30, 45, 60].includes(Number(raw.selfHideCooldownSec)) ? Number(raw.selfHideCooldownSec) : 45;
@@ -223,7 +226,7 @@ export function assignMatchRoles(roster, rng = Math.random, { allowSolo = false,
     return [{ id: unique[0].clientId || unique[0].id, name: unique[0].name, role: 'runner' }];
   }
 
-  const shadeCount = unique.length >= 20 ? 3 : unique.length >= 9 ? 2 : 1;
+  const shadeCount = unique.length >= 20 ? Math.max(3, Math.floor(unique.length / 7)) : unique.length >= 9 ? 2 : 1;
   const hasMastermind = unique.length >= 4;
 
   const indices = unique.map((_, i) => i);

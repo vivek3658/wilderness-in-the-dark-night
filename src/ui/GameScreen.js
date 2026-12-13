@@ -280,6 +280,12 @@ export function GameScreen() {
               }}>GRID</button>
 
               <button type="button" className="icon-pill" onClick=${() => {
+                s.followGps = false;
+                mapEngine.fitArena();
+                notifyStore();
+              }} title="Overview Full Arena">ALL</button>
+
+              <button type="button" className="icon-pill" onClick=${() => {
                 s.chatOpen = !s.chatOpen;
                 if (s.chatOpen) s.unreadGameChat = 0;
                 notifyStore();
@@ -394,6 +400,29 @@ export function GameScreen() {
             <span>${s.toastText}</span>
             <span style=${{ color: 'var(--volt)', fontFamily: 'monospace', fontWeight: 800 }}>${cm}:${cs}</span>
           </div>
+
+          ${isCoinKeep && me && (coinHolders.length > 0 || s.lootCrates.length > 0) && html`
+            <div className="obj-quick-bar">
+              ${coinHolders.filter((h) => h.id !== me.id && (now < s.radarRevealUntilTs || (!globalShutdown && (h.gpsHiddenUntil || 0) <= now))).map((h) => {
+                const dist = Math.round(haversineM(me.pos, h.pos));
+                const active = s.navTargetOverride?.kind === 'holder' && s.navTargetOverride?.id === h.id;
+                return html`
+                  <button key=${`oh-${h.id}`} type="button" className=${`obj-chip ${active ? 'on' : ''}`} onClick=${() => selectNavTarget({ kind: 'holder', id: h.id, pos: h.pos, label: `Holder: ${h.name}` })}>
+                    🪙 ${h.name} · ${dist}m
+                  </button>
+                `;
+              })}
+              ${s.lootCrates.map((lc) => {
+                const dist = Math.round(haversineM(me.pos, lc.pos));
+                const active = s.navTargetOverride?.kind === 'loot' && s.navTargetOverride?.id === lc.id;
+                return html`
+                  <button key=${`ol-${lc.id}`} type="button" className=${`obj-chip ${active ? 'on' : ''}`} onClick=${() => selectNavTarget({ kind: 'loot', id: lc.id, pos: lc.pos, label: lc.label || 'Loot Crate' })}>
+                    📦 ${lc.label || 'Loot'} · ${dist}m
+                  </button>
+                `;
+              })}
+            </div>
+          `}
 
           ${!isPubg && !isCoinKeep && !isY3V3 && (s.coins.length > 0 || s.vaults.length > 0) && me && html`
             <div className="obj-quick-bar">

@@ -54,6 +54,7 @@ import {
   resolveBallisticShot,
   computeNextSafeZone
 } from '../utils/ballistics.js';
+import { electNextHostId, applyPlayerDisconnect } from '../utils/disconnect-handler.js';
 import { GpsPrecisionFilter, GpsOffWatchdog } from '../services/gps.js';
 import { sfx } from '../services/audio.js';
 import {
@@ -392,6 +393,19 @@ function connectLobbyChannel(code) {
       }
       store.roster = Array.from(mapById.values()).sort((a, b) => a.id.localeCompare(b.id));
 
+      // Deterministic Lobby Host Failover if Host left the lobby
+      if (store.roster.length > 0 && !store.roster.some((p) => p.isHost)) {
+        const nextHostId = electNextHostId(store.roster);
+        if (nextHostId) {
+          for (const rp of store.roster) rp.isHost = (rp.id === nextHostId);
+          if (nextHostId === myMatchId() && !store.isHost) {
+            store.isHost = true;
+            store.channel?.updatePresence(buildPresencePayload());
+            showInteractivePopup({ title: 'Host Promoted!', message: 'Previous Host left — you now control the lobby.', icon: '👑', variant: 'volt', sound: 'vault' });
+          }
+        }
+      }
+
       const nextIds = new Set(store.roster.map((p) => p.id));
       for (const p of store.roster) {
         if (!prevRosterIds.has(p.id) && p.id !== myMatchId() && prevRosterIds.size > 0) {
@@ -531,7 +545,7 @@ export function startMatchByHost(onError) {
           ? rp.pos
           : spawnInsideCircle(store.center, Math.min(40, r * 0.4), 4);
         return {
-          id: p.id, name: p.name, role: p.role, team: p.team, isVip: p.isVip, isGuard: p.isGuard, isCommander: p.isCommander,
+          id: p.id, name: p.name, role: p.role, team: p.team, isHost: Boolean(rp?.isHost), isVip: p.isVip, isGuard: p.isGuard, isCommander: p.isCommander,
           pos: startPos, accuracy: rp?.accuracy || 10, heading: 0, pocket: 0, vaulted: 0, lightOn: true, stateSeq: 0
         };
       });
@@ -543,7 +557,7 @@ export function startMatchByHost(onError) {
           ? rp.pos
           : offsetLatLng(store.center, (idx % 2 === 0 ? 5 : -5), idx * 3);
         return {
-          id: p.id, name: p.name, role: p.role, pos: startPos,
+          id: p.id, name: p.name, role: p.role, isHost: Boolean(rp?.isHost), pos: startPos,
           accuracy: rp?.accuracy || 10, heading: 0, pocket: 0, vaulted: 0, lightOn: true, stateSeq: 0,
           hasCoin: false,
           selfHideUsesLeft: store.settings.startSelfHideUses || 1,
@@ -683,10 +697,7 @@ function beginSynchronizedCountdown(payload) {
 
     if (store.isHost && store.prepLeft > 0 && store.prepLeft % 2 === 0) {
       broadcastGameEvent({
-        type: 'countdown_start', id: myMatchId(), matchId: store.matchId,
-        prepLeft: store.prepLeft, center: store.center, settings: store.settings,
-        vaults: store.vaults, zones: store.zones, designatedCellId: store.designatedCellId,
-        coins: store.coins, lootCrates: store.lootCrates, safeZoneRadiusM: store.safeZoneRadiusM, players: store.players
+        type: 'countdown_tick', id: myMatchId(), matchId: store.matchId, prepLeft: store.prepLeft
       });
     }
     notifyStore();
@@ -1256,6 +1267,12 @@ function handleRemoteEvent(payload) {
     }
   } else if (payload.type === 'countdown_start') {
     beginSynchronizedCountdown(payload);
+  } else if (payload.type === 'countdown_tick') {
+    if (store.matchId === payload.matchId && Number.isFinite(payload.prepLeft)) {
+      store.prepLeft = payload.prepLeft;
+      if (store.prepLeft <= 0 && store.prepHandle) finishCountdownAndStart(false);
+      else notifyStore();
+    }
   } else if (payload.type === 'countdown_skip') {
     if (store.matchId === payload.matchId && store.prepLeft > 0) finishCountdownAndStart(true);
   } else if (payload.type === 'zone_sync') {
@@ -1452,8 +1469,57 @@ function handleRemoteEvent(payload) {
     showInteractivePopup({ title: `${payload.name} Escaped!`, message: 'Entered Overwatch Commander.', icon: '🏆', variant: 'volt' });
     renderMap(); notifyStore();
   } else if (payload.type === 'player_left') {
-    store.players = store.players.filter((p) => p.id !== payload.id);
+    const res = applyPlayerDisconnect({
+      players: store.players,
+      coins: store.coins,
+      leaverId: payload.id,
+      gameMode: store.settings.gameMode,
+      wasHost: Boolean(payload.wasHost)
+    });
+    store.players = res.players;
+    store.coins = res.coins;
+    const mine = myMatchId();
     store.toastText = `${payload.name || 'A player'} left the match.`;
+
+    for (const act of res.actions) {
+      if (act.kind === 'host_migrated' && act.nextHostId === mine) {
+        store.isHost = true;
+        showInteractivePopup({ title: 'Host Migrated to You', message: 'You now run the match timer & spawns.', icon: '👑', variant: 'volt' });
+      } else if (act.kind === 'coin_reassigned') {
+        const isMe = act.playerId === mine;
+        showInteractivePopup({
+          title: isMe ? 'COIN TRANSFERRED TO YOU!' : `COIN PASSED TO ${act.name}!`,
+          message: 'Previous holder left — coin stays live!',
+          icon: '🪙', variant: 'volt', sound: 'coin'
+        });
+      } else if (act.kind === 'vip_promoted') {
+        showInteractivePopup({
+          title: `NEW CLASS ${act.team} VIP: ${act.name}`,
+          message: 'Previous VIP left — leadership promoted!',
+          icon: '★', variant: 'volt', sound: 'vault'
+        });
+      } else if (act.kind === 'shade_promoted') {
+        const isMe = act.playerId === mine;
+        showInteractivePopup({
+          title: isMe ? 'YOU ARE NOW THE SHADE!' : `${act.name} BECAME THE SHADE!`,
+          message: 'Previous Shade left — the hunt continues!',
+          icon: '💀', variant: 'crimson', sound: 'alert'
+        });
+      } else if (act.kind === 'coins_dropped') {
+        showInteractivePopup({ title: `${payload.name || 'Runner'} Left`, message: `${act.count} Coin(s) dropped on the grid!`, icon: '🪙', variant: 'info' });
+      }
+    }
+
+    const me = store.players.find((p) => p.id === mine);
+    if (res.winnerTeam && me && store.screen === 'gameScreen' && !store.certInfo) {
+      triggerFinish(me.team === res.winnerTeam ? 'ESCAPED' : 'CAPTURED');
+      return;
+    }
+    if (res.lastSurvivorId === mine && store.screen === 'gameScreen' && !store.certInfo) {
+      triggerFinish('ESCAPED');
+      return;
+    }
+
     renderMap(); notifyStore();
   } else if (payload.type === 'ow_msg') {
     vibrate(50);
@@ -1628,6 +1694,12 @@ export function getNearestTarget(me) {
     const ov = store.navTargetOverride;
     let livePos = null;
     if (ov.kind === 'coin') livePos = store.coins.find((c) => c.id === ov.id)?.pos || null;
+    else if (ov.kind === 'holder') {
+      const h = store.players.find((p) => p.id === ov.id && p.hasCoin);
+      if (h && (Date.now() < store.radarRevealUntilTs || ((h.gpsHiddenUntil || 0) <= Date.now() && Date.now() >= store.globalShutdownUntilTs))) {
+        livePos = h.pos;
+      }
+    }
     else if (ov.kind === 'vault') livePos = store.vaults.find((v) => v.id === ov.id)?.pos || null;
     else if (ov.kind === 'loot') livePos = store.lootCrates.find((l) => l.id === ov.id)?.pos || null;
     else if (ov.kind === 'spot' && store.grid) livePos = store.grid.cells.find((c) => c.id === store.designatedCellId)?.center || null;
@@ -1690,7 +1762,19 @@ export function getNearestTarget(me) {
   return target ? { pos: target, dist: best, arrow: compassDirection(bearingDeg(me.pos, target)), label } : null;
 }
 
-export function renderMap() {
+let renderMapTimer = null;
+let renderMapPending = false;
+
+export function renderMap(immediate = false) {
+  if (!immediate && store.players.length > 10 && typeof setTimeout !== 'undefined') {
+    if (renderMapPending) return;
+    renderMapPending = true;
+    renderMapTimer = setTimeout(() => {
+      renderMapPending = false;
+      renderMap(true);
+    }, 160);
+    return;
+  }
   const me = store.players.find((p) => p.id === myMatchId());
   if (!me) return;
   const isOw = me.role === 'overwatch';
@@ -1772,7 +1856,7 @@ export function leaveCurrentRoom(reason = 'manual') {
 
   try {
     if (store.channel) {
-      broadcastGameEvent({ type: 'player_left', id: myMatchId(), name: store.user?.name });
+      broadcastGameEvent({ type: 'player_left', id: myMatchId(), name: store.user?.name, wasHost: store.isHost });
       disconnectRoomRealtime();
     }
   } catch { /* ignore network cleanup error */ }
@@ -1783,6 +1867,8 @@ export function leaveCurrentRoom(reason = 'manual') {
     try { window.history.replaceState({}, '', window.location.pathname); } catch { /* ignore */ }
   }
 
+  store.isHost = false;
+  store.isReady = false;
   store.roomCode = '';
   store.roster = [];
   store.lobbyChat = [];
@@ -1871,6 +1957,16 @@ export function bootApplication() {
   }
   if (typeof window !== 'undefined') {
     window.addEventListener('online', resyncNow);
+    window.addEventListener('pagehide', () => {
+      if (!store.roomCode || !store.user) return;
+      try {
+        broadcastGameEvent({ type: 'player_left', id: myMatchId(), name: store.user.name, wasHost: store.isHost });
+        if (navigator.sendBeacon) {
+          const blob = new Blob([JSON.stringify({ roomCode: store.roomCode, clientId: myMatchId() })], { type: 'application/json' });
+          navigator.sendBeacon('/api/room/leave', blob);
+        }
+      } catch { /* ignore */ }
+    });
   }
 
   initBackendClient().then((mode) => {

@@ -21,13 +21,24 @@ const DARK_RASTER_FALLBACK = {
   sources: {
     darkTiles: {
       type: 'raster',
-      tiles: ['https://a.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}.png'],
+      tiles: ['https://a.basemaps.cartocdn.com/rastertiles/voyager_nolabels/{z}/{x}/{y}.png'],
       tileSize: 256
     }
   },
   layers: [
-    { id: 'bg', type: 'background', paint: { 'background-color': '#05080f' } },
-    { id: 'dark-raster', type: 'raster', source: 'darkTiles', paint: { 'raster-brightness-max': 0.85, 'raster-contrast': 0.2 } }
+    { id: 'bg', type: 'background', paint: { 'background-color': '#060a18' } },
+    {
+      id: 'dark-raster',
+      type: 'raster',
+      source: 'darkTiles',
+      paint: {
+        'raster-brightness-min': 0.04,
+        'raster-brightness-max': 0.52,
+        'raster-contrast': 0.32,
+        'raster-saturation': 0.45,
+        'raster-hue-rotate': 200
+      }
+    }
   ]
 };
 
@@ -68,7 +79,7 @@ export class TacticalMap25D {
         container: targetContainer,
         style: 'https://tiles.openfreemap.org/styles/liberty',
         center: [center[1], center[0]],
-        zoom: 17.5,
+        zoom: 16.4,
         pitch: is3D ? 56 : 0,
         bearing: is3D ? -15 : 0,
         maxPitch: 70,
@@ -90,7 +101,7 @@ export class TacticalMap25D {
       this.map.on('click', (e) => { if (this.onMapClick) this.onMapClick([e.lngLat.lat, e.lngLat.lng]); });
       this.startLerpLoop();
     } else {
-      this.map.jumpTo({ center: [center[1], center[0]], zoom: 17.5, pitch: is3D ? 56 : 0, bearing: is3D ? -15 : 0 });
+      this.map.jumpTo({ center: [center[1], center[0]], zoom: 16.4, pitch: is3D ? 56 : 0, bearing: is3D ? -15 : 0 });
       this.setupLayers();
     }
   }
@@ -108,12 +119,18 @@ export class TacticalMap25D {
           source: 'openmaptiles',
           'source-layer': 'building',
           type: 'fill-extrusion',
-          minzoom: 14.5,
+          minzoom: 14,
           paint: {
-            'fill-extrusion-color': '#151d2d',
-            'fill-extrusion-height': ['coalesce', ['get', 'render_height'], 11],
+            'fill-extrusion-color': [
+              'interpolate', ['linear'], ['coalesce', ['get', 'render_height'], 11],
+              0, '#172554',
+              12, '#1e3a8a',
+              28, '#312e81',
+              55, '#4c1d95'
+            ],
+            'fill-extrusion-height': ['coalesce', ['get', 'render_height'], 12],
             'fill-extrusion-base': ['coalesce', ['get', 'render_min_height'], 0],
-            'fill-extrusion-opacity': 0.85
+            'fill-extrusion-opacity': 0.88
           }
         });
       } catch { /* ignore */ }
@@ -123,7 +140,7 @@ export class TacticalMap25D {
     this.upsertGeoSource('arena-fill-src', circlePolygonGeoJSON(this.center, r), {
       id: 'arena-fill',
       type: 'fill',
-      paint: { 'fill-color': '#0ea5e9', 'fill-opacity': 0.04 }
+      paint: { 'fill-color': '#1d4ed8', 'fill-opacity': 0.08 }
     });
 
     this.upsertGeoSource('cote-grid-cells-src', { type: 'FeatureCollection', features: [] }, {
@@ -214,19 +231,37 @@ export class TacticalMap25D {
       paint: { 'line-color': '#ff3b5c', 'line-width': 3, 'line-opacity': 0.85 }
     });
 
-    // Ground-pinned WebGL Coin & Loot Halo Layers (never disappear during 2.5D tilt)
+    // Ground-pinned WebGL Coin & Coin-Holder Halo Layers (never disappear during 2.5D tilt)
     this.upsertGeoSource('coins-ground-src', { type: 'FeatureCollection', features: [] }, {
       id: 'coins-ground-halo',
       type: 'circle',
       paint: {
-        'circle-radius': 16,
-        'circle-color': '#c6ff33',
-        'circle-opacity': 0.25,
-        'circle-stroke-width': 2,
-        'circle-stroke-color': '#c6ff33',
-        'circle-stroke-opacity': 0.85
+        'circle-radius': 18,
+        'circle-color': ['match', ['get', 'kind'], 'holder', '#f59e0b', 'decoy', '#a855f7', '#c6ff33'],
+        'circle-opacity': 0.28,
+        'circle-stroke-width': 2.5,
+        'circle-stroke-color': ['match', ['get', 'kind'], 'holder', '#fbbf24', 'decoy', '#c084fc', '#c6ff33'],
+        'circle-stroke-opacity': 0.92
       }
     });
+
+    // High-FPS WebGL Dot Layer for large 15-100 player rooms
+    this.upsertGeoSource('players-ground-src', { type: 'FeatureCollection', features: [] }, {
+      id: 'players-ground-dots',
+      type: 'circle',
+      paint: {
+        'circle-radius': 7,
+        'circle-color': ['match', ['get', 'color'], 'crimson', '#ff3b5c', 'amber', '#f59e0b', 'cyan', '#38bdf8', 'indigo', '#a855f7', '#c6ff33'],
+        'circle-stroke-width': 2,
+        'circle-stroke-color': '#05070b'
+      }
+    });
+  }
+
+  fitArena() {
+    if (!this.map || !this.center) return;
+    const z = this.radiusM >= 450 ? 15.1 : this.radiusM >= 300 ? 15.7 : 16.4;
+    this.map.easeTo({ center: [this.center[1], this.center[0]], zoom: z, duration: 420 });
   }
 
   upsertGeoSource(sourceId, data, layerSpec) {
@@ -408,10 +443,20 @@ export class TacticalMap25D {
     if (this.map.getSource('coins-ground-src')) {
       const coinPts = [];
       for (const c of coins) {
-        if (Array.isArray(c.pos)) coinPts.push({ type: 'Feature', geometry: { type: 'Point', coordinates: [c.pos[1], c.pos[0]] } });
+        if (Array.isArray(c.pos)) coinPts.push({ type: 'Feature', properties: { kind: 'coin' }, geometry: { type: 'Point', coordinates: [c.pos[1], c.pos[0]] } });
       }
       for (const d of decoys) {
-        if (Array.isArray(d.pos)) coinPts.push({ type: 'Feature', geometry: { type: 'Point', coordinates: [d.pos[1], d.pos[0]] } });
+        if (Array.isArray(d.pos)) coinPts.push({ type: 'Feature', properties: { kind: 'decoy' }, geometry: { type: 'Point', coordinates: [d.pos[1], d.pos[0]] } });
+      }
+      if (gameMode === 'coin_keep') {
+        for (const p of players) {
+          if (p.hasCoin && Array.isArray(p.pos)) {
+            const selfHidden = (p.gpsHiddenUntil || 0) > Date.now();
+            if (p.id === me?.id || (!globalShutdown && !selfHidden) || radarReveal) {
+              coinPts.push({ type: 'Feature', properties: { kind: 'holder' }, geometry: { type: 'Point', coordinates: [p.pos[1], p.pos[0]] } });
+            }
+          }
+        }
       }
       this.map.getSource('coins-ground-src').setData({ type: 'FeatureCollection', features: coinPts });
     }
@@ -479,6 +524,8 @@ export class TacticalMap25D {
     const isShade = me?.role === 'shade';
     const isMastermind = me?.role === 'mastermind';
     const coinBlink = (now % 4000) < 900;
+    const playerDots = [];
+    const denseMode = players.length > 16;
 
     for (const p of players) {
       if (p.role === 'captured' || p.role === 'overwatch' || p.role === 'escaped') continue;
@@ -491,7 +538,7 @@ export class TacticalMap25D {
         const key = `player-${p.id}`;
         const hdg = isMe ? aimHeadingDeg : (p.heading || 0);
         const label = firedRecently && !isMe ? `${p.name} [FIRE]` : p.name;
-        const sig = `pubg-${isMe}-${firedRecently}-${label}-${Math.round(hdg / 15)}`;
+        const sig = `pubg-${isMe}-${firedRecently}-${label}-${Math.round(hdg / 30)}`;
         activeKeys.add(key);
         this.syncMarker(key, p.pos, playerMarkerHtml(isMe ? 'runner' : 'shade', isMe, 0, label, hdg, false), sig, !isMe);
         continue;
@@ -500,9 +547,12 @@ export class TacticalMap25D {
       if (gameMode === 'cote_y3v3') {
         const sameTeam = me && p.team === me.team;
         if (!isMe && !sameTeam && !p.lightOn && !radarReveal) continue;
+        const color = p.team === 'B' ? 'crimson' : 'cyan';
+        if (Array.isArray(p.pos)) playerDots.push({ type: 'Feature', properties: { color }, geometry: { type: 'Point', coordinates: [p.pos[1], p.pos[0]] } });
+        if (denseMode && !isMe && !p.isVip && !sameTeam) continue;
         const key = `player-${p.id}`;
         const hdg = isMe ? headingDeg : (p.heading || 0);
-        const sig = `y3-${isMe}-${p.team}-${p.isVip}-${p.name}-${Math.round(hdg / 15)}`;
+        const sig = `y3-${isMe}-${p.team}-${p.isVip}-${p.name}-${Math.round(hdg / 30)}`;
         activeKeys.add(key);
         this.syncMarker(key, p.pos, playerMarkerHtml(p.role, isMe, 0, p.name, hdg, false, p.team), sig, !isMe);
         continue;
@@ -514,11 +564,15 @@ export class TacticalMap25D {
           const selfHidden = (p.gpsHiddenUntil || 0) > now;
           if (selfHidden && !radarReveal) continue;
         }
+        const color = p.hasCoin ? 'amber' : isMe ? 'volt' : 'cyan';
+        if (Array.isArray(p.pos)) playerDots.push({ type: 'Feature', properties: { color }, geometry: { type: 'Point', coordinates: [p.pos[1], p.pos[0]] } });
+        // Always render Coin Holders & self as full interactive DOM markers even in 100-player mode!
+        if (denseMode && !isMe && !p.hasCoin) continue;
         const key = `player-${p.id}`;
         const hdg = isMe ? headingDeg : (p.heading || 0);
-        const sig = `ck-${isMe}-${Boolean(p.hasCoin)}-${p.name}-${Math.round(hdg / 15)}`;
+        const sig = `ck-${isMe}-${Boolean(p.hasCoin)}-${p.name}-${Math.round(hdg / 30)}`;
         activeKeys.add(key);
-        this.syncMarker(key, p.pos, playerMarkerHtml('runner', isMe, p.hasCoin ? 1 : 0, p.name, hdg, Boolean(p.hasCoin)), sig, !isMe);
+        this.syncMarker(key, p.pos, playerMarkerHtml('runner', isMe, p.hasCoin ? 1 : 0, p.name, hdg, Boolean(p.hasCoin)), sig, !isMe, p.hasCoin ? () => this.onObjectiveClick?.({ kind: 'holder', id: p.id, pos: p.pos, label: `Coin Holder: ${p.name}` }) : null);
         continue;
       }
 
@@ -529,12 +583,19 @@ export class TacticalMap25D {
       const visRole = (isMe || isOw || (isMastermind && revealAllScan))
         ? p.role
         : (isShade && p.role === 'shade') ? 'shade' : (p.role === 'vanguard' ? 'vanguard' : 'runner');
+      const color = visRole === 'shade' ? 'crimson' : visRole === 'mastermind' ? 'indigo' : 'volt';
+      if (Array.isArray(p.pos)) playerDots.push({ type: 'Feature', properties: { color }, geometry: { type: 'Point', coordinates: [p.pos[1], p.pos[0]] } });
+      if (denseMode && !isMe && visRole !== 'shade') continue;
       const label = (isOw || isMe || (isMastermind && revealAllScan)) ? p.name : 'Agent';
       const key = `player-${p.id}`;
       const hdg = isMe ? headingDeg : (p.heading || 0);
-      const sig = `${visRole}-${isMe}-${p.pocket}-${label}-${Math.round(hdg / 15)}`;
+      const sig = `${visRole}-${isMe}-${p.pocket}-${label}-${Math.round(hdg / 30)}`;
       activeKeys.add(key);
       this.syncMarker(key, p.pos, playerMarkerHtml(visRole, isMe, p.pocket, label, hdg, false), sig, !isMe);
+    }
+
+    if (this.map.getSource('players-ground-src')) {
+      this.map.getSource('players-ground-src').setData({ type: 'FeatureCollection', features: playerDots });
     }
 
     for (const [key, entry] of this.markerCache.entries()) {

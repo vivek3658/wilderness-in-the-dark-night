@@ -112,11 +112,17 @@ export function SetupLobbyScreen() {
 
         ${isCoinKeep && html`
           <div className="card" style=${{ borderColor: 'rgba(245,158,11,0.45)' }}>
-            <div className="field-label"><span>Coin Keep Rules</span><span>${cfg.coinCount} Winner(s)</span></div>
+            <div className="field-label">
+              <span>Coin Keep (No Vaults · Hold Last Wins)</span>
+              <span>${cfg.coinCount === 'auto' ? 'Auto 1:5 Ratio ★' : `${cfg.coinCount} Coin(s)`}</span>
+            </div>
             <div className="chip-grid">
-              ${[1, 2, 3, 4, 5].map((cnt) => html`
+              <button type="button" className=${`chip ${cfg.coinCount === 'auto' ? 'on' : ''}`} onClick=${() => updateSettings({ coinCount: 'auto' })}>
+                Auto Ratio (10p = 2 ★)
+              </button>
+              ${[1, 2, 3, 5].map((cnt) => html`
                 <button key=${cnt} type="button" className=${`chip ${cfg.coinCount === cnt ? 'on' : ''}`} onClick=${() => updateSettings({ coinCount: cnt })}>
-                  ${cnt} Coin${cnt > 1 ? 's' : ''}${cnt === 3 ? ' ★' : ''}
+                  ${cnt} Coin${cnt > 1 ? 's' : ''}
                 </button>
               `)}
             </div>
@@ -311,7 +317,7 @@ export function LobbyScreen() {
         <div className="card">
           <div className="field-label">
             <span>${T('lblTerrain')}</span>
-            <span>${isY3V3 ? (s.roster.length >= 6 ? 'Commander Unlocked!' : '6+ unlocks Commander') : cfg.gameMode === 'coin_keep' ? `${cfg.coinCount} Coin Winner(s)` : (s.roster.length >= 4 ? 'Mastermind Unlocked!' : '4+ unlocks Mastermind')}</span>
+            <span>${isY3V3 ? (s.roster.length >= 6 ? 'Commander Unlocked!' : '6+ unlocks Commander') : cfg.gameMode === 'coin_keep' ? (cfg.coinCount === 'auto' ? `${Math.max(1, Math.floor(s.roster.length / 5))} Coin(s) · 1:5 Ratio` : `${cfg.coinCount} Coin Winner(s)`) : (s.roster.length >= 4 ? 'Mastermind Unlocked!' : '4+ unlocks Mastermind')}</span>
           </div>
           <div className="settings-summary">
             <span className="summary-pill">Mode: <strong>${cfg.gameMode === 'coin_keep' ? 'Coin Keep' : cfg.gameMode.toUpperCase()}</strong></span>
@@ -321,7 +327,8 @@ export function LobbyScreen() {
             <span className="summary-pill">Zones: <strong>${cfg.zoneComplexity ? `4 Sectors (${cfg.zoneShiftSec}s)` : 'Classic'}</strong></span>
             ${cfg.gameMode === 'coin_keep'
               ? html`
-                  <span className="summary-pill">Coins: <strong>${cfg.coinCount}</strong></span>
+                  <span className="summary-pill">Coins: <strong>${cfg.coinCount === 'auto' ? `Auto (${Math.max(1, Math.floor(s.roster.length / 5))}/${s.roster.length})` : cfg.coinCount}</strong></span>
+                  <span className="summary-pill">Rule: <strong>No Vaults · Hold Last Wins</strong></span>
                   <span className="summary-pill">GPS Hide: <strong>${cfg.startSelfHideUses}/${cfg.maxSelfHideUses} (${cfg.selfHideCooldownSec}s CD)</strong></span>
                   <span className="summary-pill">Loot: <strong>Every ${cfg.lootIntervalMins}m</strong></span>
                 `

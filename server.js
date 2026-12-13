@@ -165,25 +165,22 @@ export function buildFastifyApp({ roomStore = new RoomStore(), attachWs = true }
     }
 
     let entry = staticCache.get(fullPath);
-    if (!entry) {
-      try {
-        const stat = await fs.promises.stat(fullPath);
-        if (!stat.isFile()) {
-          reply.code(404);
-          return 'Not Found';
-        }
-        const raw = await fs.promises.readFile(fullPath);
-        const ext = path.extname(fullPath).toLowerCase();
-        const gzipped = COMPRESSIBLE.has(ext) && raw.length > 512 ? zlib.gzipSync(raw, { level: 6 }) : null;
-        entry = { raw, gzipped, mime: MIME[ext] || 'application/octet-stream', mtimeMs: stat.mtimeMs };
-        // Cache static assets in production; avoid caching volatile sw/html mtime stale reads
-        if (process.env.NODE_ENV === 'production') {
-          staticCache.set(fullPath, entry);
-        }
-      } catch {
+    try {
+      const stat = await fs.promises.stat(fullPath);
+      if (!stat.isFile()) {
         reply.code(404);
         return 'Not Found';
       }
+      if (!entry || entry.mtimeMs !== stat.mtimeMs) {
+        const raw = await fs.promises.readFile(fullPath);
+        const ext = path.extname(fullPath).toLowerCase();
+        const gzipped = COMPRESSIBLE.has(ext) && raw.length > 512 ? zlib.gzipSync(raw, { level: 5 }) : null;
+        entry = { raw, gzipped, mime: MIME[ext] || 'application/octet-stream', mtimeMs: stat.mtimeMs };
+        staticCache.set(fullPath, entry);
+      }
+    } catch {
+      reply.code(404);
+      return 'Not Found';
     }
 
     reply.header('Content-Type', entry.mime);
@@ -204,7 +201,7 @@ export function buildFastifyApp({ roomStore = new RoomStore(), attachWs = true }
   });
 
   if (attachWs) {
-    const wss = new WebSocketServer({ noServer: true });
+    const wss = new WebSocketServer({ noServer: true, perMessageDeflate: false });
     app.server.on('upgrade', (request, socket, head) => {
       const url = new URL(request.url || '/', 'http://localhost');
       if (url.pathname !== '/ws/room') {

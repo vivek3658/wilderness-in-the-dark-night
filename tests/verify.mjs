@@ -46,12 +46,14 @@ import {
   resolveBallisticShot,
   computeNextSafeZone
 } from '../src/utils/ballistics.js';
+import { electNextHostId, applyPlayerDisconnect } from '../src/utils/disconnect-handler.js';
 import { generateQrMatrix, generateQrSvg } from '../src/utils/qr.js';
 import { getCookie } from '../src/utils/session-cookie.js';
 import { NIGHT_THEMES } from '../src/utils/themes.js';
 import { ZONE_TYPES, buildArenaZones, getPlayerZone, zonesToGeoJSON, pickSurgeSpawnPoint } from '../src/utils/zones.js';
 import { buildTacticalGrid, getGridCellForPos, pickDesignatedGridCell, gridToGeoJSON } from '../src/utils/grid.js';
 import {
+  computeRecommendedCoinCount,
   assignInitialCoinHolders,
   applyCoinKeepSteal,
   findNearestCoinHolder,
@@ -301,6 +303,19 @@ const ckBase = Array.from({ length: 6 }, (_, i) => ({
   stealBoostCharges: 0
 }));
 
+// High scarcity coin ratio: 10 players + 'auto' => strictly 2 coins (1:5 ratio), no vaults!
+assert.equal(computeRecommendedCoinCount(10, 5), 2);
+assert.equal(computeRecommendedCoinCount(100, 5), 20);
+const ckTenPlayers = Array.from({ length: 10 }, (_, i) => ({ id: `t${i}`, name: `P${i}`, pos: origin }));
+const ckAuto = assignInitialCoinHolders(ckTenPlayers, 'auto');
+assert.equal(ckAuto.filter((p) => p.hasCoin).length, 2, '10 players must get strictly 2 scarce coins in auto ratio mode');
+
+// 100-player scalability rules check
+const hundredPlayers = Array.from({ length: 100 }, (_, i) => ({ id: `h${i}`, clientId: `hc${i}`, name: `Agent${i}` }));
+const hundredRoles = assignMatchRoles(hundredPlayers, Math.random, { gameMode: 'classic' });
+assert.equal(hundredRoles.length, 100);
+assert.ok(hundredRoles.filter((p) => p.role === 'shade').length >= 10, 'Shades must scale proportionally for 100-player lobbies');
+
 // Assign 3 coins for 6 players -> 3 distinct winners possible!
 const ckPlayers = assignInitialCoinHolders(ckBase, 3);
 assert.equal(ckPlayers.filter((p) => p.hasCoin).length, 3, 'Must assign exactly 3 coin holders');
@@ -525,12 +540,64 @@ try {
   ws2.close();
 
   // Check Vercel serverless /api/room handler compatibility
-  const vercelRoomOut = await invokeHandler(roomHandler, {
+const vercelRoomOut = await invokeHandler(roomHandler, {
     method: 'POST',
     body: { action: 'join', roomCode: 'VERC-200B', isHost: true, player: { clientId: 'vc1', name: 'Edge', isHost: true } }
   });
   assert.equal(vercelRoomOut.status, 200);
   assert.equal(vercelRoomOut.json.roster.length, 1);
+
+  // Mid-game player leave & Host migration edge-case tests across all 4 modes
+  const ckLeave = applyPlayerDisconnect({
+    players: [
+      { id: 'p1', name: 'HostHolder', isHost: true, hasCoin: true, pocket: 1 },
+      { id: 'p2', name: 'Chaser', isHost: false, hasCoin: false, pocket: 0 },
+      { id: 'p3', name: 'Runner3', isHost: false, hasCoin: false, pocket: 0 }
+    ],
+    coins: [],
+    leaverId: 'p1',
+    gameMode: 'coin_keep',
+    wasHost: true
+  });
+  assert.equal(ckLeave.nextHostId, 'p2');
+  assert.equal(ckLeave.players.find((p) => p.id === 'p2')?.isHost, true);
+  assert.equal(ckLeave.players.some((p) => p.hasCoin), true, 'Coin Keep must never lose coin when holder leaves');
+
+  const classicShadeLeave = applyPlayerDisconnect({
+    players: [
+      { id: 's1', name: 'Shade', role: 'shade', pocket: 0, pos: origin },
+      { id: 'r1', name: 'R1', role: 'runner', pocket: 2, pos: east100 },
+      { id: 'r2', name: 'R2', role: 'runner', pocket: 0, pos: origin }
+    ],
+    coins: [],
+    leaverId: 's1',
+    gameMode: 'classic'
+  });
+  assert.equal(classicShadeLeave.players.some((p) => p.role === 'shade'), true, 'Leaving Shade promotes a survivor');
+
+  const y3VipLeave = applyPlayerDisconnect({
+    players: [
+      { id: 'a1', name: 'VipA', team: 'A', role: 'vip', isVip: true },
+      { id: 'a2', name: 'GuardA', team: 'A', role: 'guard', isGuard: true },
+      { id: 'b1', name: 'VipB', team: 'B', role: 'vip', isVip: true }
+    ],
+    leaverId: 'a1',
+    gameMode: 'cote_y3v3'
+  });
+  assert.equal(y3VipLeave.players.find((p) => p.id === 'a2')?.isVip, true, 'Teammate Guard promotes to VIP when VIP leaves');
+  const y3Forfeit = applyPlayerDisconnect({
+    players: [{ id: 'a2', name: 'VipA', team: 'A', role: 'vip', isVip: true }, { id: 'b1', name: 'VipB', team: 'B', role: 'vip', isVip: true }],
+    leaverId: 'b1',
+    gameMode: 'cote_y3v3'
+  });
+  assert.equal(y3Forfeit.winnerTeam, 'A', 'Team wins by forfeit if all opponents leave');
+
+  const pubgLeave = applyPlayerDisconnect({
+    players: [{ id: 'p1', name: 'A', role: 'runner', hp: 90 }, { id: 'p2', name: 'B', role: 'runner', hp: 80 }],
+    leaverId: 'p2',
+    gameMode: 'pubg_royale'
+  });
+  assert.equal(pubgLeave.lastSurvivorId, 'p1');
 
   console.log('ALL COTE GRID, MASTERMIND, FASTIFY+WS & INBUILT REACT UI TESTS PASSED.');
 } finally {
