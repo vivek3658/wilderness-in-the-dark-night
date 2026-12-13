@@ -1,15 +1,19 @@
-// 2.5D Gamified MapLibre Engine:
-// - Pitched 2.5D camera with 3D extruded buildings & tactical radar rings
-// - Smooth marker diffing (zero DOM thrashing) + Smooth coordinate interpolation
-// - Directional vision cone + GPS accuracy halo + sonar wave pulse
+// 2.5D Classroom-of-the-Elite (COTE) Tactical Grid MapLibre Engine:
+// - Crisp 6x6 GPS-locked Tactical Grid (A1..F6) + Designated Area Spots
+// - Zone Tactical Sectors (Safe, Coin Surge, Storm Hazard)
+// - Coin Keep Holders, Mystery Loot Crates & Global GPS Blackout Support
 
 import { circleGeoJSON, circlePolygonGeoJSON, visionConeGeoJSON, lerpLatLng } from '../utils/geo.js';
+import { zonesToGeoJSON } from '../utils/zones.js';
+import { gridToGeoJSON, getGridCellForPos } from '../utils/grid.js';
 import {
   playerMarkerHtml,
   coinMarkerHtml,
+  lootCrateHtml,
   vaultMarkerHtml,
   gateMarkerHtml,
-  overwatchPingHtml
+  overwatchPingHtml,
+  designatedSpotHtml
 } from './sprites.js';
 
 const DARK_RASTER_FALLBACK = {
@@ -22,8 +26,8 @@ const DARK_RASTER_FALLBACK = {
     }
   },
   layers: [
-    { id: 'bg', type: 'background', paint: { 'background-color': '#0b0e15' } },
-    { id: 'dark-raster', type: 'raster', source: 'darkTiles', paint: { 'raster-brightness-max': 0.95, 'raster-contrast': 0.15 } }
+    { id: 'bg', type: 'background', paint: { 'background-color': '#060911' } },
+    { id: 'dark-raster', type: 'raster', source: 'darkTiles', paint: { 'raster-brightness-max': 0.85, 'raster-contrast': 0.2 } }
   ]
 };
 
@@ -32,27 +36,35 @@ export class TacticalMap25D {
     this.containerId = containerId;
     this.map = null;
     this.fallbackApplied = false;
-    this.markerCache = new Map(); // key -> { marker, el, sig, currentPos, targetPos }
+    this.markerCache = new Map();
     this.sonarAnimFrame = null;
     this.lerpFrame = null;
     this.onUserDrag = null;
     this.onMapClick = null;
   }
 
-  init({ center, is3D = true, radiusM = 220, onUserDrag, onMapClick }) {
+  init({ containerEl = null, center, is3D = true, radiusM = 220, onUserDrag, onMapClick }) {
     this.onUserDrag = onUserDrag;
     this.onMapClick = onMapClick;
     this.radiusM = radiusM;
     this.center = center;
 
     if (typeof maplibregl === 'undefined') return;
+    const targetContainer = containerEl || this.containerId;
+
+    if (this.map && containerEl && this.map.getContainer() !== containerEl) {
+      this.clearAll();
+      this.map.remove();
+      this.map = null;
+      this.fallbackApplied = false;
+    }
 
     if (!this.map) {
       this.map = new maplibregl.Map({
-        container: this.containerId,
+        container: targetContainer,
         style: 'https://tiles.openfreemap.org/styles/liberty',
         center: [center[1], center[0]],
-        zoom: 17.8,
+        zoom: 17.6,
         pitch: is3D ? 58 : 0,
         bearing: is3D ? -15 : 0,
         maxPitch: 70,
@@ -67,21 +79,11 @@ export class TacticalMap25D {
       });
 
       this.map.on('style.load', () => this.setupLayers());
-      this.map.on('dragstart', () => {
-        if (this.onUserDrag) this.onUserDrag();
-      });
-      this.map.on('click', (e) => {
-        if (this.onMapClick) this.onMapClick([e.lngLat.lat, e.lngLat.lng]);
-      });
-
+      this.map.on('dragstart', () => { if (this.onUserDrag) this.onUserDrag(); });
+      this.map.on('click', (e) => { if (this.onMapClick) this.onMapClick([e.lngLat.lat, e.lngLat.lng]); });
       this.startLerpLoop();
     } else {
-      this.map.jumpTo({
-        center: [center[1], center[0]],
-        zoom: 17.8,
-        pitch: is3D ? 58 : 0,
-        bearing: is3D ? -15 : 0
-      });
+      this.map.jumpTo({ center: [center[1], center[0]], zoom: 17.6, pitch: is3D ? 58 : 0, bearing: is3D ? -15 : 0 });
       this.setupLayers();
     }
   }
@@ -92,7 +94,6 @@ export class TacticalMap25D {
     const style = this.map.getStyle();
     const hasOpenMapTiles = Boolean(style?.sources?.openmaptiles);
 
-    // Add 3D extruded buildings when vector tiles are available for true 2.5D feel
     if (hasOpenMapTiles && !this.map.getLayer('buildings-25d')) {
       try {
         this.map.addLayer({
@@ -102,50 +103,82 @@ export class TacticalMap25D {
           type: 'fill-extrusion',
           minzoom: 14.5,
           paint: {
-            'fill-extrusion-color': '#1a2030',
+            'fill-extrusion-color': '#182235',
             'fill-extrusion-height': ['coalesce', ['get', 'render_height'], 11],
             'fill-extrusion-base': ['coalesce', ['get', 'render_min_height'], 0],
-            'fill-extrusion-opacity': 0.82
+            'fill-extrusion-opacity': 0.85
           }
         });
-      } catch { /* ignore if layer missing in fallback */ }
+      } catch { /* ignore */ }
     }
 
     const r = this.radiusM || 220;
     this.upsertGeoSource('arena-fill-src', circlePolygonGeoJSON(this.center, r), {
       id: 'arena-fill',
       type: 'fill',
-      paint: { 'fill-color': '#4e0fd9', 'fill-opacity': 0.06 }
+      paint: { 'fill-color': '#0ea5e9', 'fill-opacity': 0.04 }
     });
+
+    this.upsertGeoSource('cote-grid-cells-src', { type: 'FeatureCollection', features: [] }, {
+      id: 'cote-grid-cells-fill',
+      type: 'fill',
+      paint: {
+        'fill-color': ['match', ['get', 'kind'], 'designated', '#f59e0b', 'decoy', '#a855f7', 'active', '#38bdf8', '#0ea5e9'],
+        'fill-opacity': ['match', ['get', 'kind'], 'designated', 0.22, 'decoy', 0.2, 'active', 0.13, 0.02]
+      }
+    });
+
+    this.upsertGeoSource('cote-grid-lines-src', { type: 'FeatureCollection', features: [] }, {
+      id: 'cote-grid-lines',
+      type: 'line',
+      paint: { 'line-color': '#38bdf8', 'line-width': 1.25, 'line-opacity': 0.42 }
+    });
+
+    this.upsertGeoSource('zones-src', { type: 'FeatureCollection', features: [] }, {
+      id: 'zones-fill',
+      type: 'fill',
+      paint: {
+        'fill-color': ['match', ['get', 'state'], 'safe', '#22c55e', 'surge', '#facc15', 'storm', '#ff3b5c', '#64748b'],
+        'fill-opacity': ['match', ['get', 'state'], 'storm', 0.18, 'surge', 0.12, 'safe', 0.09, 0.04]
+      }
+    });
+
+    if (!this.map.getLayer('zones-line')) {
+      this.map.addLayer({
+        id: 'zones-line',
+        type: 'line',
+        source: 'zones-src',
+        paint: {
+          'line-color': ['match', ['get', 'state'], 'safe', '#22c55e', 'surge', '#facc15', 'storm', '#ff3b5c', '#64748b'],
+          'line-width': 2,
+          'line-dasharray': [2, 2],
+          'line-opacity': 0.72
+        }
+      });
+    }
 
     this.upsertGeoSource('boundary-src', circleGeoJSON(this.center, r), {
       id: 'boundary-line',
       type: 'line',
-      paint: { 'line-color': '#c6ff33', 'line-width': 2.5, 'line-dasharray': [3, 3], 'line-opacity': 0.78 }
-    });
-
-    this.upsertGeoSource('radar-inner-src', circleGeoJSON(this.center, Math.round(r * 0.5)), {
-      id: 'radar-inner-line',
-      type: 'line',
-      paint: { 'line-color': '#64748b', 'line-width': 1, 'line-dasharray': [2, 4], 'line-opacity': 0.45 }
+      paint: { 'line-color': '#c6ff33', 'line-width': 2.5, 'line-dasharray': [3, 3], 'line-opacity': 0.8 }
     });
 
     this.upsertGeoSource('accuracy-src', { type: 'FeatureCollection', features: [] }, {
       id: 'accuracy-fill',
       type: 'fill',
-      paint: { 'fill-color': '#c6ff33', 'fill-opacity': 0.12 }
+      paint: { 'fill-color': '#c6ff33', 'fill-opacity': 0.11 }
     });
 
     this.upsertGeoSource('cone-src', { type: 'FeatureCollection', features: [] }, {
       id: 'cone-fill',
       type: 'fill',
-      paint: { 'fill-color': '#c6ff33', 'fill-opacity': 0.18 }
+      paint: { 'fill-color': '#38bdf8', 'fill-opacity': 0.16 }
     });
 
     this.upsertGeoSource('route-src', { type: 'FeatureCollection', features: [] }, {
       id: 'route-line',
       type: 'line',
-      paint: { 'line-color': '#c6ff33', 'line-width': 3.5, 'line-dasharray': [2, 2], 'line-opacity': 0.95 }
+      paint: { 'line-color': '#c6ff33', 'line-width': 3.2, 'line-dasharray': [2, 2], 'line-opacity': 0.95 }
     });
 
     this.upsertGeoSource('sonar-src', { type: 'FeatureCollection', features: [] }, {
@@ -165,28 +198,9 @@ export class TacticalMap25D {
     }
   }
 
-  setCenterAndRadius(center, radiusM) {
-    this.center = center;
-    this.radiusM = radiusM;
-    if (!this.map || !this.map.isStyleLoaded()) return;
-    if (this.map.getSource('arena-fill-src')) {
-      this.map.getSource('arena-fill-src').setData(circlePolygonGeoJSON(center, radiusM));
-    }
-    if (this.map.getSource('boundary-src')) {
-      this.map.getSource('boundary-src').setData(circleGeoJSON(center, radiusM));
-    }
-    if (this.map.getSource('radar-inner-src')) {
-      this.map.getSource('radar-inner-src').setData(circleGeoJSON(center, Math.round(radiusM * 0.5)));
-    }
-  }
-
   set3D(is3D) {
     if (!this.map) return;
-    this.map.easeTo({
-      pitch: is3D ? 58 : 0,
-      bearing: is3D ? -15 : 0,
-      duration: 420
-    });
+    this.map.easeTo({ pitch: is3D ? 58 : 0, bearing: is3D ? -15 : 0, duration: 420 });
   }
 
   focusOn(pos, zoom = null) {
@@ -205,15 +219,9 @@ export class TacticalMap25D {
       const p = Math.min(1, (now - start) / dur);
       const r = 6 + p * maxRadiusM;
       const src = this.map?.getSource('sonar-src');
-      if (src) {
-        src.setData(p < 1 ? circleGeoJSON(centerPos, r, 48) : { type: 'FeatureCollection', features: [] });
-      }
-      if (this.map?.getLayer('sonar-line')) {
-        this.map.setPaintProperty('sonar-line', 'line-opacity', Math.max(0, 0.9 * (1 - p)));
-      }
-      if (p < 1) {
-        this.sonarAnimFrame = requestAnimationFrame(step);
-      }
+      if (src) src.setData(p < 1 ? circleGeoJSON(centerPos, r, 48) : { type: 'FeatureCollection', features: [] });
+      if (this.map?.getLayer('sonar-line')) this.map.setPaintProperty('sonar-line', 'line-opacity', Math.max(0, 0.9 * (1 - p)));
+      if (p < 1) this.sonarAnimFrame = requestAnimationFrame(step);
     };
     this.sonarAnimFrame = requestAnimationFrame(step);
   }
@@ -244,25 +252,13 @@ export class TacticalMap25D {
         const tmp = document.createElement('div');
         tmp.innerHTML = html.trim();
         const nextEl = tmp.firstElementChild;
-        existing.el.replaceWith(nextEl);
-        existing.marker.setElement?.(nextEl);
-        // MapLibre Marker lacks setElement in older builds; recreate only if signature changed
         existing.marker.remove();
-        const m = new maplibregl.Marker({ element: nextEl, anchor: 'bottom' })
-          .setLngLat([pos[1], pos[0]])
-          .addTo(this.map);
-        this.markerCache.set(key, {
-          marker: m,
-          el: nextEl,
-          sig,
-          currentPos: pos,
-          targetPos: pos
-        });
+        const m = new maplibregl.Marker({ element: nextEl, anchor: 'bottom' }).setLngLat([pos[1], pos[0]]).addTo(this.map);
+        this.markerCache.set(key, { marker: m, el: nextEl, sig, currentPos: pos, targetPos: pos });
         return;
       }
-      if (interpolate) {
-        existing.targetPos = pos;
-      } else {
+      if (interpolate) existing.targetPos = pos;
+      else {
         existing.currentPos = pos;
         existing.targetPos = pos;
         existing.marker.setLngLat([pos[1], pos[0]]);
@@ -273,18 +269,41 @@ export class TacticalMap25D {
     const tmp = document.createElement('div');
     tmp.innerHTML = html.trim();
     const el = tmp.firstElementChild;
-    const marker = new maplibregl.Marker({ element: el, anchor: 'bottom' })
-      .setLngLat([pos[1], pos[0]])
-      .addTo(this.map);
+    const marker = new maplibregl.Marker({ element: el, anchor: 'bottom' }).setLngLat([pos[1], pos[0]]).addTo(this.map);
     this.markerCache.set(key, { marker, el, sig, currentPos: pos, targetPos: pos });
   }
 
-  renderEntities({ me, players, vaults, coins, gate, owPing, nearestTarget, hiddenDark, accuracyM = 0, headingDeg = 0 }) {
+  renderEntities({
+    me, players, vaults, coins, gate, owPing,
+    zones = [], grid = null, designatedCellId = null, decoys = [], lootCrates = [],
+    gameMode = 'classic', globalShutdown = false, radarReveal = false,
+    showGrid = true, revealAllScan = false, jammed = false,
+    nearestTarget, hiddenDark, accuracyM = 0, headingDeg = 0
+  }) {
     if (!this.map) return;
 
-    // Update vector layers (route, vision cone, accuracy halo)
+    const myCell = grid && me ? getGridCellForPos(me.pos, grid) : null;
+    if (this.map.getSource('cote-grid-lines-src') && this.map.getSource('cote-grid-cells-src')) {
+      if (showGrid && grid) {
+        const gData = gridToGeoJSON(grid, {
+          activeCellId: myCell?.id || null,
+          designatedCellId,
+          decoyCellIds: decoys.map((d) => d.cellId)
+        });
+        this.map.getSource('cote-grid-lines-src').setData(gData.lines);
+        this.map.getSource('cote-grid-cells-src').setData(gData.cells);
+      } else {
+        this.map.getSource('cote-grid-lines-src').setData({ type: 'FeatureCollection', features: [] });
+        this.map.getSource('cote-grid-cells-src').setData({ type: 'FeatureCollection', features: [] });
+      }
+    }
+
+    if (this.map.getSource('zones-src')) {
+      this.map.getSource('zones-src').setData(zones.length ? zonesToGeoJSON(zones) : { type: 'FeatureCollection', features: [] });
+    }
+
     if (this.map.getSource('route-src')) {
-      const features = (!hiddenDark && me && nearestTarget)
+      const features = (!hiddenDark && !jammed && !globalShutdown && me && nearestTarget)
         ? [{ type: 'Feature', geometry: { type: 'LineString', coordinates: [[me.pos[1], me.pos[0]], [nearestTarget.pos[1], nearestTarget.pos[0]]] } }]
         : [];
       this.map.getSource('route-src').setData({ type: 'FeatureCollection', features });
@@ -295,9 +314,6 @@ export class TacticalMap25D {
         ? visionConeGeoJSON(me.pos, headingDeg || 0, me.role === 'shade' ? 42 : 32, 68)
         : { type: 'FeatureCollection', features: [] };
       this.map.getSource('cone-src').setData(coneData);
-      if (this.map.getLayer('cone-fill')) {
-        this.map.setPaintProperty('cone-fill', 'fill-color', me?.role === 'shade' ? '#ff3b5c' : '#c6ff33');
-      }
     }
 
     if (this.map.getSource('accuracy-src')) {
@@ -309,7 +325,35 @@ export class TacticalMap25D {
 
     const activeKeys = new Set();
 
+    if (showGrid && grid && designatedCellId && !hiddenDark && gameMode !== 'coin_keep') {
+      const cell = grid.cells.find((c) => c.id === designatedCellId);
+      if (cell) {
+        const key = `spot-${cell.id}`;
+        activeKeys.add(key);
+        this.syncMarker(key, cell.center, designatedSpotHtml(cell.id), key, false);
+      }
+    }
+
     if (!hiddenDark) {
+      for (const d of decoys) {
+        const key = `decoy-${d.id}`;
+        activeKeys.add(key);
+        this.syncMarker(key, d.pos, coinMarkerHtml(true), key, false);
+      }
+      for (const lc of lootCrates) {
+        const key = `loot-${lc.id}`;
+        activeKeys.add(key);
+        this.syncMarker(key, lc.pos, lootCrateHtml(), key, false);
+      }
+      for (const z of zones) {
+        if (z.state === 'neutral') continue;
+        const key = `zone-${z.id}`;
+        const sig = `${z.id}-${z.state}`;
+        const cls = z.state === 'storm' ? 'crimson' : z.state === 'safe' ? 'volt' : '';
+        const lbl = z.state === 'storm' ? `${z.id} · STORM` : z.state === 'surge' ? `${z.id} · SURGE` : `${z.id} · SAFE`;
+        activeKeys.add(key);
+        this.syncMarker(key, z.center, `<div class="map-tag-wrap"><div class="map-pill-label ${cls}">${lbl}</div></div>`, sig, false);
+      }
       for (const v of vaults) {
         const key = `vault-${v.id}`;
         activeKeys.add(key);
@@ -318,7 +362,7 @@ export class TacticalMap25D {
       for (const c of coins) {
         const key = `coin-${c.id}`;
         activeKeys.add(key);
-        this.syncMarker(key, c.pos, coinMarkerHtml(), key, false);
+        this.syncMarker(key, c.pos, coinMarkerHtml(false), key, false);
       }
     }
 
@@ -335,27 +379,45 @@ export class TacticalMap25D {
       this.syncMarker(key, owPing.pos, overwatchPingHtml(), key, false);
     }
 
+    const now = Date.now();
     const isOw = me?.role === 'overwatch';
     const isShade = me?.role === 'shade';
-    const coinBlink = (Date.now() % 4000) < 900;
+    const isMastermind = me?.role === 'mastermind';
+    const coinBlink = (now % 4000) < 900;
 
     for (const p of players) {
       if (p.role === 'captured' || p.role === 'overwatch' || p.role === 'escaped') continue;
       const isMe = p.id === me?.id;
-      if (!isMe && !isOw) {
-        if (hiddenDark) continue;
+
+      if (gameMode === 'coin_keep') {
+        if (!isMe) {
+          if (globalShutdown && !radarReveal) continue;
+          const selfHidden = (p.gpsHiddenUntil || 0) > now;
+          if (selfHidden && !radarReveal) continue;
+        }
+        const key = `player-${p.id}`;
+        const hdg = isMe ? headingDeg : (p.heading || 0);
+        const sig = `ck-${isMe}-${Boolean(p.hasCoin)}-${p.name}-${Math.round(hdg / 15)}`;
+        activeKeys.add(key);
+        this.syncMarker(key, p.pos, playerMarkerHtml('runner', isMe, p.hasCoin ? 1 : 0, p.name, hdg, Boolean(p.hasCoin)), sig, !isMe);
+        continue;
+      }
+
+      if (!isMe && !isOw && !revealAllScan) {
+        if (hiddenDark || globalShutdown) continue;
         if (isShade && !p.lightOn && !(p.pocket > 0 && coinBlink) && p.role !== 'shade') continue;
       }
-      const visRole = (isMe || isOw || isShade) ? p.role : 'runner';
-      const label = isOw || isMe ? p.name : 'Agent';
+      const visRole = (isMe || isOw || (isMastermind && revealAllScan))
+        ? p.role
+        : (isShade && p.role === 'shade') ? 'shade' : (p.role === 'vanguard' ? 'vanguard' : 'runner');
+      const label = (isOw || isMe || (isMastermind && revealAllScan)) ? p.name : 'Agent';
       const key = `player-${p.id}`;
       const hdg = isMe ? headingDeg : (p.heading || 0);
       const sig = `${visRole}-${isMe}-${p.pocket}-${label}-${Math.round(hdg / 15)}`;
       activeKeys.add(key);
-      this.syncMarker(key, p.pos, playerMarkerHtml(visRole, isMe, p.pocket, label, hdg), sig, !isMe);
+      this.syncMarker(key, p.pos, playerMarkerHtml(visRole, isMe, p.pocket, label, hdg, false), sig, !isMe);
     }
 
-    // Remove stale markers
     for (const [key, entry] of this.markerCache.entries()) {
       if (!activeKeys.has(key)) {
         entry.marker.remove();
@@ -367,9 +429,7 @@ export class TacticalMap25D {
   clearAll() {
     if (this.sonarAnimFrame) cancelAnimationFrame(this.sonarAnimFrame);
     if (this.lerpFrame) cancelAnimationFrame(this.lerpFrame);
-    for (const entry of this.markerCache.values()) {
-      entry.marker.remove();
-    }
+    for (const entry of this.markerCache.values()) entry.marker.remove();
     this.markerCache.clear();
   }
 }

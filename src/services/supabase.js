@@ -1,7 +1,4 @@
-// Fast Backend & Realtime Service:
-// - Caches /api/config in sessionStorage for instant subsequent loads
-// - Connects to Supabase Auth RPC + Realtime WebSockets with sub-100ms broadcast flags
-// - Seamless BroadcastChannel local multi-tab engine when Supabase env vars are not configured
+// Fast Backend & Realtime Service + Admin Verification + Stateless Resync
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { APP_CONFIG } from '../config.js';
@@ -50,7 +47,9 @@ export async function initBackendClient() {
   return store.backendMode;
 }
 
-export async function authenticatePlayer({ name, email, password, avatar }) {
+export async function authenticatePlayer({ name, email, password, avatar, adminPasscode = '' }) {
+  let user = null;
+
   if (store.backendMode === 'supabase' && store.supabase) {
     const { data, error } = await store.supabase.rpc('login_player', {
       p_name: name,
@@ -61,23 +60,48 @@ export async function authenticatePlayer({ name, email, password, avatar }) {
     if (error || !data) {
       throw new Error(error?.message || 'Sign-in failed. Try again.');
     }
-    return {
+    user = {
       id: data.id,
       name: data.name,
       email: data.email,
-      avatar: data.avatar || avatar || ''
+      avatar: data.avatar || avatar || '',
+      isAdmin: Boolean(data.isAdmin)
+    };
+  } else {
+    const cleanEmail = email.trim().toLowerCase();
+    const deterministicId = 'local-' + Array.from(cleanEmail).reduce((acc, ch) => ((acc * 31 + ch.charCodeAt(0)) >>> 0), 7).toString(16);
+    user = {
+      id: deterministicId,
+      name: name.trim(),
+      email: cleanEmail,
+      avatar: avatar || '',
+      isAdmin: false
     };
   }
 
-  // Local multi-tab mode when Supabase credentials are not configured
-  const cleanEmail = email.trim().toLowerCase();
-  const deterministicId = 'local-' + Array.from(cleanEmail).reduce((acc, ch) => ((acc * 31 + ch.charCodeAt(0)) >>> 0), 7).toString(16);
-  return {
-    id: deterministicId,
-    name: name.trim(),
-    email: cleanEmail,
-    avatar: avatar || ''
-  };
+  // If Admin Passcode was provided, verify via stateless /api/admin endpoint
+  if (adminPasscode) {
+    const res = await fetch('/api/admin', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: user.email, passcode: adminPasscode })
+    });
+    const out = await res.json().catch(() => ({}));
+    if (!res.ok || !out.ok) {
+      throw new Error(out.error || 'Admin verification failed.');
+    }
+    user.isAdmin = true;
+    user.adminToken = out.adminToken || '';
+  } else {
+    // Check if an existing HttpOnly admin cookie is already valid
+    try {
+      const chk = await fetch('/api/admin');
+      const chkData = await chk.json().catch(() => ({}));
+      if (chkData.isAdmin) user.isAdmin = true;
+    } catch { /* ignore */ }
+  }
+
+  return user;
 }
 
 export async function saveMatchResult({ roomCode, playerId, playerName, finalRole, outcome, vaultedCoins }) {
@@ -95,9 +119,6 @@ export async function saveMatchResult({ roomCode, playerId, playerName, finalRol
   }
 }
 
-/**
- * Unified fast room channel supporting both Supabase Realtime and Local BroadcastChannel.
- */
 export function connectRoomRealtime(roomCode, user, presencePayload, { onPresenceSync, onEvent }) {
   disconnectRoomRealtime();
 
@@ -136,7 +157,6 @@ export function connectRoomRealtime(roomCode, user, presencePayload, { onPresenc
     return store.channel;
   }
 
-  // Fast Local BroadcastChannel engine for localhost testing across tabs/windows
   const bc = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel(`wilderness_room_${roomCode}`) : null;
   const peers = new Map();
   peers.set(user.id, { ...presencePayload, lastSeen: Date.now() });

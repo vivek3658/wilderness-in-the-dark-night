@@ -1,7 +1,4 @@
-// High-Precision GPS Engine:
-// - Inverse-variance accuracy weighting to suppress Wi-Fi/IP coarse spikes on laptops
-// - Heading & speed estimation
-// - Calibration offset support for mixed Laptop + Phone nearby testing
+// High-Precision GPS Engine + GPS-Off Auto-Leave Watchdog (10s Alert -> 15s Leave)
 
 import { haversineM, isSpeedTamper } from '../utils/geo.js';
 
@@ -37,10 +34,6 @@ export class GpsPrecisionFilter {
     this.reset();
   }
 
-  /**
-   * Filters a raw browser Geolocation fix and returns:
-   * { accepted, pos, rawPos, accuracy, isCoarse, tamper, reason }
-   */
   ingest({ lat, lng, accuracy = 30, heading = null, speed = null, ts = Date.now() }, maxSpeedMps = 14) {
     const rawPos = [lat, lng];
     const adjustedPos = this.calibrated
@@ -50,7 +43,6 @@ export class GpsPrecisionFilter {
     const acc = Number.isFinite(accuracy) && accuracy > 0 ? accuracy : 50;
     const isCoarse = acc > 55 && !this.calibrated;
 
-    // Reject noisy coarse Wi-Fi/IP jumps if we already have a much finer GPS lock
     if (this.smoothedPos && this.bestAccuracy <= 25 && acc > 75 && ts - this.lastAcceptedTs < 20000) {
       return {
         accepted: false,
@@ -73,7 +65,6 @@ export class GpsPrecisionFilter {
       this.lastAcceptedTs = ts;
     } else {
       const dist = haversineM(this.smoothedPos, adjustedPos);
-      // Dead-zone filter for tiny sub-1.2m stationary jitter when accuracy > 8m
       if (dist < 1.2 && acc > 8 && ts - this.lastAcceptedTs < 2500) {
         return {
           accepted: true,
@@ -87,8 +78,6 @@ export class GpsPrecisionFilter {
         };
       }
 
-      // Inverse-variance alpha weighting: crisp GPS (3-8m) responds rapidly (~0.75-0.9),
-      // noisy fixes (30-50m) smooth gently (~0.25-0.4)
       const alpha = acc <= 8 ? 0.85 : acc <= 20 ? 0.65 : acc <= 45 ? 0.42 : 0.25;
       this.smoothedPos = [
         this.smoothedPos[0] + (adjustedPos[0] - this.smoothedPos[0]) * alpha,
@@ -109,6 +98,52 @@ export class GpsPrecisionFilter {
       calibrated: this.calibrated,
       tamper
     };
+  }
+}
+
+/**
+ * Monitors GPS availability in Lobby & Match.
+ * Triggers an alert if GPS is turned off/denied for 10s, and forces leave at 15s.
+ */
+export class GpsOffWatchdog {
+  constructor({ alertAtSec = 10, kickAtSec = 15 } = {}) {
+    this.alertAtSec = alertAtSec;
+    this.kickAtSec = kickAtSec;
+    this.lostSinceTs = null;
+    this.reason = '';
+  }
+
+  reset() {
+    this.lostSinceTs = null;
+    this.reason = '';
+  }
+
+  reportLost(now = Date.now(), reason = 'Location turned off') {
+    if (this.lostSinceTs === null) {
+      this.lostSinceTs = now;
+    }
+    this.reason = reason;
+  }
+
+  reportAlive() {
+    const wasLost = this.lostSinceTs !== null;
+    this.reset();
+    return wasLost;
+  }
+
+  evaluate(now = Date.now()) {
+    if (this.lostSinceTs === null) {
+      return { status: 'ok', elapsedSec: 0, remainingSec: this.kickAtSec, shouldAlert: false, shouldKick: false, reason: '' };
+    }
+    const elapsedSec = Math.max(0, Math.floor((now - this.lostSinceTs) / 1000));
+    const remainingSec = Math.max(0, this.kickAtSec - elapsedSec);
+    if (elapsedSec >= this.kickAtSec) {
+      return { status: 'expired', elapsedSec, remainingSec: 0, shouldAlert: true, shouldKick: true, reason: this.reason };
+    }
+    if (elapsedSec >= this.alertAtSec) {
+      return { status: 'urgent', elapsedSec, remainingSec, shouldAlert: true, shouldKick: false, reason: this.reason };
+    }
+    return { status: 'warning', elapsedSec, remainingSec, shouldAlert: true, shouldKick: false, reason: this.reason };
   }
 }
 

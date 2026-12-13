@@ -1,14 +1,14 @@
-/* App Shell & Responsive Mobile-First Layout */
+/* App Shell, Night-Friendly UI, Ludo-Style Big Box Game Hub & Responsive Screens */
 
 .app-shell {
   position: relative;
   width: 100%;
-  max-width: 430px;
-  height: min(860px, 96dvh);
+  max-width: 440px;
+  height: min(880px, 96dvh);
   background: var(--bg);
-  border-radius: 38px;
-  border: 3px solid #232938;
-  box-shadow: 0 36px 90px rgba(0, 0, 0, 0.88), 0 0 0 1px rgba(255, 255, 255, 0.06);
+  border-radius: 36px;
+  border: 3px solid #1d2332;
+  box-shadow: 0 36px 90px rgba(0, 0, 0, 0.9), 0 0 0 1px rgba(255, 255, 255, 0.05);
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -19,9 +19,9 @@
   top: 8px;
   left: 50%;
   transform: translateX(-50%);
-  width: 88px;
-  height: 20px;
-  background: #040508;
+  width: 86px;
+  height: 19px;
+  background: #020305;
   border-radius: 999px;
   z-index: 60;
   pointer-events: none;
@@ -52,49 +52,52 @@
 
 .start-bg {
   background:
-    radial-gradient(circle at 78% 14%, rgba(198, 255, 51, 0.14) 0%, transparent 45%),
-    radial-gradient(circle at 18% 82%, rgba(255, 59, 92, 0.12) 0%, transparent 48%),
-    linear-gradient(180deg, #131823 0%, #07090e 100%);
-  padding: calc(16px + env(safe-area-inset-top)) 16px calc(16px + env(safe-area-inset-bottom));
+    radial-gradient(circle at 80% 12%, var(--volt-glow) 0%, transparent 45%),
+    radial-gradient(circle at 18% 84%, var(--crimson-soft) 0%, transparent 48%),
+    linear-gradient(180deg, var(--surface) 0%, var(--bg) 100%);
+  padding: calc(14px + env(safe-area-inset-top)) 15px calc(16px + env(safe-area-inset-bottom));
   justify-content: space-between;
-  gap: 12px;
+  gap: 10px;
   overflow-y: auto;
 }
 
 @media (min-width: 541px) {
-  .start-bg { padding-top: 38px; }
+  .start-bg { padding-top: 36px; }
 }
 
 .start-topbar {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   flex-shrink: 0;
 }
 
 .pill-tag {
-  font-size: 0.64rem;
+  font-size: 0.62rem;
   font-weight: 800;
-  letter-spacing: 0.11em;
+  letter-spacing: 0.1em;
   color: var(--volt);
-  background: rgba(198, 255, 51, 0.1);
-  border: 1px solid rgba(198, 255, 51, 0.32);
-  padding: 5px 10px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--volt);
+  padding: 4px 9px;
   border-radius: 999px;
   white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
 }
 
-.pill-tag.warn {
-  color: var(--amber);
-  background: rgba(255, 176, 32, 0.12);
-  border-color: rgba(255, 176, 32, 0.4);
+.pill-tag.admin {
+  color: #fde68a;
+  border-color: var(--amber);
+  background: rgba(255, 176, 32, 0.14);
 }
 
 .lang-row {
   display: flex;
   gap: 3px;
-  background: rgba(255, 255, 255, 0.05);
+  background: rgba(255, 255, 255, 0.04);
   padding: 3px;
   border-radius: 999px;
   border: 1px solid var(--border);
@@ -104,22 +107,22 @@
   border: none;
   background: transparent;
   color: var(--muted);
-  font-size: 0.68rem;
+  font-size: 0.66rem;
   font-weight: 800;
   padding: 4px 8px;
   border-radius: 999px;
   cursor: pointer;
 }
-.lang-btn.active { background: var(--volt); color: #080a0f; }
+.lang-btn.active { background: var(--volt); color: #05070b; }
 
 .install-pill {
   display: none;
-  border: 1px solid rgba(198, 255, 51, 0.55);
-  background: rgba(198, 255, 51, 0.14);
+  border: 1px solid var(--volt);
+  background: rgba(255, 255, 255, 0.05);
   color: var(--volt);
-  font-size: 0.65rem;
+  font-size: 0.64rem;
   font-weight: 800;
-  padding: 5px 10px;
+  padding: 4px 9px;
   border-radius: 999px;
   cursor: pointer;
 }
@@ -128,13 +131,13 @@
 .hero-stack {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
 }
 
 .hero-headline {
-  font-size: clamp(1.45rem, 6vw, 1.95rem);
+  font-size: clamp(1.35rem, 5.5vw, 1.85rem);
   font-weight: 900;
-  line-height: 1.06;
+  line-height: 1.08;
   letter-spacing: -0.02em;
 }
 
@@ -145,80 +148,112 @@
 }
 
 .avatar-pill-btn {
-  width: 52px;
-  height: 42px;
+  width: 50px;
+  height: 40px;
   border-radius: 999px;
   border: 2px solid var(--volt);
-  background: #1a1e29;
+  background: var(--tile);
   display: flex;
   align-items: center;
   justify-content: center;
   overflow: hidden;
   cursor: pointer;
   flex-shrink: 0;
-  box-shadow: 0 0 18px var(--volt-glow);
+  box-shadow: 0 0 16px var(--volt-glow);
 }
 .avatar-pill-btn img { width: 100%; height: 100%; object-fit: cover; }
 
 .hero-sub {
-  font-size: 0.79rem;
+  font-size: 0.77rem;
   color: var(--muted);
-  line-height: 1.42;
+  line-height: 1.4;
 }
 
 .auth-glass {
-  background: rgba(20, 24, 36, 0.9);
+  background: rgba(16, 21, 33, 0.92);
   backdrop-filter: blur(14px);
   border: 1px solid var(--border);
   border-radius: 22px;
-  padding: 14px;
+  padding: 13px;
   display: flex;
   flex-direction: column;
-  gap: 9px;
+  gap: 8px;
+}
+
+.auth-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 5px;
+  background: var(--bg);
+  padding: 4px;
+  border-radius: 13px;
+  border: 1px solid var(--border);
+}
+.auth-tab {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 0.72rem;
+  font-weight: 800;
+  padding: 7px 8px;
+  border-radius: 10px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+}
+.auth-tab.active {
+  background: var(--tile);
+  color: var(--volt);
+  border: 1px solid rgba(255, 255, 255, 0.08);
 }
 
 .inp {
   width: 100%;
-  background: #0a0d13;
-  border: 1px solid rgba(255, 255, 255, 0.11);
-  border-radius: 13px;
+  background: var(--bg);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 12px;
   color: var(--text);
-  padding: 11px 13px;
-  font-size: 0.86rem;
+  padding: 10px 12px;
+  font-size: 0.84rem;
   font-weight: 600;
   outline: none;
 }
 .inp:focus { border-color: var(--volt); }
-.inp::placeholder { color: #647086; }
+.inp::placeholder { color: #5b657a; }
+.inp.valid { border-color: #22c55e; }
+.inp.invalid { border-color: var(--crimson); }
 
 .cta-volt {
   width: 100%;
-  padding: 13px 16px;
+  padding: 12px 15px;
   border: none;
-  border-radius: 999px;
+  border-bottom: 3px solid rgba(0, 0, 0, 0.35);
+  border-radius: 16px;
   background: var(--volt);
-  color: #080a0f;
-  font-size: 0.88rem;
+  color: #05070b;
+  font-size: 0.86rem;
   font-weight: 900;
   letter-spacing: 0.04em;
   display: flex;
   justify-content: space-between;
   align-items: center;
   cursor: pointer;
-  box-shadow: 0 8px 24px var(--volt-glow);
+  box-shadow: 0 8px 22px var(--volt-glow);
   transition: transform 0.1s ease;
 }
-.cta-volt:active { transform: scale(0.98); }
+.cta-volt:active { transform: translateY(1px) scale(0.99); }
 .cta-volt span.arrows { font-family: monospace; font-size: 1rem; opacity: 0.72; }
 
 .btn-ghost {
   width: 100%;
-  padding: 11px 14px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.06);
+  padding: 10px 13px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.05);
   border: 1px solid var(--border);
   color: var(--text);
-  font-size: 0.8rem;
+  font-size: 0.78rem;
   font-weight: 700;
   cursor: pointer;
   text-align: center;
@@ -230,35 +265,180 @@
 }
 .btn-ghost:active { transform: scale(0.98); }
 
-.choice-card {
-  background: var(--sheet);
+/* LUDO-KING STYLE BIG BOX GAME HUB */
+.hub-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 10px;
+}
+
+.game-box {
+  position: relative;
+  background: linear-gradient(160deg, var(--tile) 0%, var(--sheet) 100%);
   border: 1px solid var(--border);
-  border-radius: 20px;
-  padding: 16px;
+  border-bottom: 4px solid #2a3349;
+  border-radius: 22px;
+  padding: 14px 12px;
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 144px;
   cursor: pointer;
   text-align: left;
   color: var(--text);
-  transition: transform 0.12s ease, border-color 0.12s ease;
+  overflow: hidden;
+  transition: transform 0.14s ease, border-color 0.14s ease;
 }
-.choice-card:active { transform: scale(0.98); }
+.game-box:active { transform: translateY(2px) scale(0.98); }
+
+.game-box.featured {
+  grid-column: 1 / -1;
+  min-height: 132px;
+  border-color: var(--volt);
+  border-bottom-color: var(--volt);
+  background:
+    radial-gradient(circle at 90% 20%, var(--volt-glow) 0%, transparent 55%),
+    linear-gradient(145deg, #172030 0%, #0c1018 100%);
+}
+.game-box.zone-box {
+  border-color: rgba(56, 189, 248, 0.45);
+  border-bottom-color: #0284c7;
+  background:
+    radial-gradient(circle at 85% 15%, rgba(56, 189, 248, 0.18) 0%, transparent 55%),
+    linear-gradient(155deg, #111b2e 0%, #0b101b 100%);
+}
+.game-box.coin-keep-box {
+  grid-column: 1 / -1;
+  min-height: 112px;
+  border-color: rgba(245, 158, 11, 0.55);
+  border-bottom-color: #d97706;
+  background:
+    radial-gradient(circle at 88% 20%, rgba(245, 158, 11, 0.22) 0%, transparent 55%),
+    linear-gradient(150deg, #241b0b 0%, #0d0b07 100%);
+}
+.game-box.coin-keep-box .gb-icon { color: #fbbf24; }
+.game-box.blitz-box {
+  border-color: rgba(255, 59, 92, 0.45);
+  border-bottom-color: #be123c;
+  background:
+    radial-gradient(circle at 85% 15%, rgba(255, 59, 92, 0.18) 0%, transparent 55%),
+    linear-gradient(155deg, #24121b 0%, #0e0a10 100%);
+}
+.game-box.drill-box {
+  grid-column: 1 / -1;
+  min-height: 92px;
+  flex-direction: row;
+  align-items: center;
+  border-color: rgba(168, 85, 247, 0.45);
+  border-bottom-color: #7e22ce;
+  background:
+    radial-gradient(circle at 90% 50%, rgba(168, 85, 247, 0.18) 0%, transparent 55%),
+    linear-gradient(155deg, #181326 0%, #0b0d14 100%);
+}
+
+:root[data-card-layout="compact"] .game-box {
+  min-height: 112px;
+  padding: 11px;
+}
+
+.gb-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.gb-icon {
+  width: 38px;
+  height: 38px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: var(--volt);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.game-box.zone-box .gb-icon { color: #38bdf8; }
+.game-box.blitz-box .gb-icon { color: var(--crimson); }
+.game-box.drill-box .gb-icon { color: #c084fc; }
+
+.gb-badge {
+  font-size: 0.56rem;
+  font-weight: 900;
+  letter-spacing: 0.08em;
+  padding: 3px 7px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.45);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #e2e8f0;
+}
+
+.gb-title {
+  font-size: 0.94rem;
+  font-weight: 900;
+  letter-spacing: 0.02em;
+  line-height: 1.15;
+}
+.gb-sub {
+  font-size: 0.69rem;
+  color: var(--muted);
+  line-height: 1.32;
+  margin-top: 3px;
+}
+
+/* Theme Picker Grid */
+.theme-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+}
+.theme-swatch {
+  background: var(--sheet);
+  border: 2px solid var(--border);
+  border-radius: 16px;
+  padding: 11px;
+  text-align: left;
+  color: var(--text);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.theme-swatch.on { border-color: var(--volt); }
+.swatch-dots { display: flex; gap: 5px; }
+.swatch-dot { width: 14px; height: 14px; border-radius: 50%; border: 1px solid rgba(255, 255, 255, 0.25); }
+
+.choice-card {
+  background: var(--sheet);
+  border: 1px solid var(--border);
+  border-bottom: 3px solid #242b3d;
+  border-radius: 20px;
+  padding: 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  cursor: pointer;
+  text-align: left;
+  color: var(--text);
+}
 .choice-card.primary {
-  border-color: rgba(198, 255, 51, 0.55);
-  background: linear-gradient(155deg, rgba(198, 255, 51, 0.13) 0%, #141824 72%);
+  border-color: var(--volt);
+  background: linear-gradient(155deg, var(--volt-glow) 0%, var(--sheet) 72%);
 }
-.choice-card h3 { font-size: 1.02rem; font-weight: 900; letter-spacing: 0.03em; }
-.choice-card p { font-size: 0.77rem; color: var(--muted); line-height: 1.4; }
+.choice-card h3 { font-size: 1rem; font-weight: 900; }
+.choice-card p { font-size: 0.75rem; color: var(--muted); line-height: 1.38; }
 
 .privacy-foot {
   text-align: center;
-  font-size: 0.67rem;
+  font-size: 0.66rem;
   color: var(--muted);
 }
 
 .status-err {
-  font-size: 0.74rem;
+  font-size: 0.73rem;
   color: var(--crimson);
-  min-height: 16px;
+  min-height: 15px;
 }

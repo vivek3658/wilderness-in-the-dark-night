@@ -1,4 +1,4 @@
-const CACHE_NAME = 'wilderness-v2';
+const CACHE_NAME = 'wilderness-v4';
 const APP_SHELL = [
   '/',
   '/index.html',
@@ -12,6 +12,19 @@ const APP_SHELL = [
   '/src/utils/geo.js',
   '/src/utils/game-rules.js',
   '/src/utils/qr.js',
+  '/src/utils/session-cookie.js',
+  '/src/utils/themes.js',
+  '/src/utils/zones.js',
+  '/src/utils/grid.js',
+  '/src/utils/coin-keep.js',
+  '/src/ui/react-env.js',
+  '/src/ui/GameEngine.js',
+  '/src/ui/AuthAndHub.js',
+  '/src/ui/LobbyFlows.js',
+  '/src/ui/GameScreen.js',
+  '/src/ui/Modals.js',
+  '/src/ui/App.js',
+  '/src/components/icons.js',
   '/src/components/map25d.js',
   '/src/components/sprites.js',
   '/src/components/notifications.js',

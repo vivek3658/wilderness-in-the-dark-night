@@ -1,17 +1,25 @@
 :root {
-  --bg: #080a0f;
-  --surface: #11151f;
-  --sheet: #141824;
-  --tile: #1c2130;
+  --bg: #05070b;
+  --surface: #0c1018;
+  --sheet: #101521;
+  --tile: #171d2b;
   --border: rgba(255, 255, 255, 0.09);
-  --text: #f8fafc;
+  --text: #f1f5f9;
   --muted: #8b95a8;
   --volt: #c6ff33;
-  --volt-glow: rgba(198, 255, 51, 0.25);
+  --volt-glow: rgba(198, 255, 51, 0.22);
   --crimson: #ff3b5c;
-  --crimson-soft: rgba(255, 59, 92, 0.18);
+  --crimson-soft: rgba(255, 59, 92, 0.16);
   --amber: #ffb020;
   --radius-card: 20px;
+}
+
+:root[data-dimmer="oled"] body {
+  background: #020305;
+}
+
+:root[data-dimmer="oled"] #map.map-twilight .maplibregl-canvas {
+  filter: invert(93%) hue-rotate(185deg) brightness(92%) contrast(102%) saturate(65%);
 }
 
 * {
@@ -24,7 +32,7 @@ html, body {
   width: 100%;
   height: 100dvh;
   overflow: hidden;
-  background: radial-gradient(circle at 50% 25%, #161d2b 0%, #05070b 100%);
+  background: radial-gradient(circle at 50% 25%, #121722 0%, #030407 100%);
   color: var(--text);
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans Devanagari", "Noto Sans Gujarati", sans-serif;
   display: flex;
@@ -47,9 +55,4 @@ input, textarea {
 @keyframes coinHover {
   0%, 100% { transform: translateY(-10px); }
   50% { transform: translateY(-16px); }
-}
-
-@keyframes slidePopIn {
-  from { opacity: 0; transform: translateY(-14px) scale(0.96); }
-  to { opacity: 1; transform: translateY(0) scale(1); }
 }

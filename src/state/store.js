@@ -1,21 +1,25 @@
-// Centralized reactive application state store.
+// Reactive application state store with subscription support for inbuilt React UI.
 import { APP_CONFIG } from '../config.js';
 import { DEFAULT_SETTINGS } from '../utils/game-rules.js';
+import { DEFAULT_UI_PREFS } from '../utils/themes.js';
+
+const listeners = new Set();
 
 export const store = {
   lang: 'en',
-  backendMode: 'pending', // 'supabase' | 'local'
+  screen: 'authScreen',
+  backendMode: 'pending',
   supabase: null,
   channel: null,
-  user: null, // { id, name, email, avatar }
+  user: null,
+  uiPrefs: { ...DEFAULT_UI_PREFS },
+  selectedGameMode: 'classic',
   isHost: false,
   roomCode: '',
   matchId: '',
 
-  // Pre-lobby settings locked before room creation (synced via broadcast/presence)
   settings: { ...DEFAULT_SETTINGS },
 
-  // Lobby state
   roster: [],
   lobbyChat: [],
   gameChat: [],
@@ -27,13 +31,38 @@ export const store = {
   totalSec: 3600,
   secLeft: 3600,
   nextCoinSec: APP_CONFIG.COIN_INTERVAL_SEC,
+  nextLootSec: 900,
+  zonePhase: 0,
+  nextZoneShiftSec: 90,
+  zones: [],
+  grid: null,
+  designatedCellId: null,
+  decoys: [],
+  lootCrates: [], // { id, pos }
+  globalShutdownUntilTs: 0,
+  globalShutdownBy: '',
+  radarRevealUntilTs: 0,
+  stealBoostUntilTs: 0,
+  jamUntilTs: 0,
+  mastermindDeckOpen: false,
+  mastermindScanUntilTs: 0,
+  decoyCd: 0,
+  scanCd: 0,
+  jamCd: 0,
+  stormExposureSec: 0,
   lightOn: true,
   is3D: true,
   followGps: true,
+  showGridOverlay: true,
   tamperFlag: false,
   sonarCd: 0,
+  toastText: 'Walk toward Coins, then deposit at Vault A or B.',
 
-  // GPS & Precision state
+  activeModal: null,
+  certInfo: null,
+  popups: [],
+  gpsWatchdogState: { status: 'ok', elapsedSec: 0, remainingSec: 15, shouldAlert: false, shouldKick: false, reason: '' },
+
   center: [23.0225, 72.5714],
   myGps: {
     pos: null,
@@ -42,30 +71,60 @@ export const store = {
     heading: 0,
     speed: 0,
     isCoarse: false,
-    calibrated: false,
-    offsetLat: 0,
-    offsetLng: 0
+    calibrated: false
   },
 
-  // Entities
   players: [],
   coins: [],
   vaults: [],
   gate: null,
   owPing: null,
 
-  // Timers & handles
   watchId: null,
   lobbyWatchId: null,
   tickHandle: null,
   prepHandle: null,
+  gpsWatchdogHandle: null,
+  botHandle: null,
   wakeLock: null,
-  deferredInstallPrompt: null
+  deferredInstallPrompt: null,
+  version: 0
 };
+
+export function notifyStore() {
+  store.version++;
+  for (const fn of listeners) {
+    try { fn(store.version); } catch { /* ignore */ }
+  }
+}
+
+export function subscribeStore(fn) {
+  listeners.add(fn);
+  return () => listeners.delete(fn);
+}
 
 export function resetMatchRuntime() {
   store.matchId = '';
   store.prepLeft = 0;
+  store.nextLootSec = (store.settings.lootIntervalMins || 15) * 60;
+  store.zonePhase = 0;
+  store.nextZoneShiftSec = store.settings.zoneShiftSec || 90;
+  store.zones = [];
+  store.grid = null;
+  store.designatedCellId = null;
+  store.decoys = [];
+  store.lootCrates = [];
+  store.globalShutdownUntilTs = 0;
+  store.globalShutdownBy = '';
+  store.radarRevealUntilTs = 0;
+  store.stealBoostUntilTs = 0;
+  store.jamUntilTs = 0;
+  store.mastermindDeckOpen = false;
+  store.mastermindScanUntilTs = 0;
+  store.decoyCd = 0;
+  store.scanCd = 0;
+  store.jamCd = 0;
+  store.stormExposureSec = 0;
   store.lightOn = true;
   store.tamperFlag = false;
   store.sonarCd = 0;
@@ -77,4 +136,5 @@ export function resetMatchRuntime() {
   store.gameChat = [];
   store.unreadGameChat = 0;
   store.chatOpen = false;
+  store.certInfo = null;
 }

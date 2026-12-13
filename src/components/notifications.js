@@ -1,6 +1,5 @@
-// Interactive Game Popups & Event Notification Banner System
-// Shows animated popups with optional 1-tap actions (Focus Map, Open Chat, etc.)
-
+// Reactive Interactive Game Popups & Event Notification Banner System
+import { store, notifyStore } from '../state/store.js';
 import { sfx } from '../services/audio.js';
 
 export function vibrate(pattern = 60) {
@@ -9,6 +8,11 @@ export function vibrate(pattern = 60) {
       navigator.vibrate(pattern);
     }
   } catch { /* ignore */ }
+}
+
+export function dismissPopup(id) {
+  store.popups = store.popups.filter((p) => p.id !== id);
+  notifyStore();
 }
 
 export function showInteractivePopup({
@@ -21,50 +25,13 @@ export function showInteractivePopup({
   durationMs = 4200,
   sound = null
 }) {
-  const stack = document.getElementById('popupStack');
-  if (!stack) return;
-
   if (sound && sfx[sound]) sfx[sound]();
-
-  // Keep max 2 popups stacked cleanly on small screens
-  while (stack.children.length >= 2) {
-    stack.firstElementChild.remove();
-  }
-
-  const card = document.createElement('div');
-  card.className = `event-popup ${variant}`;
-  card.innerHTML = `
-    <div class="ep-ico">${icon}</div>
-    <div class="ep-body">
-      <div class="ep-title"></div>
-      ${message ? '<div class="ep-msg"></div>' : ''}
-    </div>
-    ${actionLabel ? `<button class="ep-act" type="button">${actionLabel}</button>` : ''}
-    <button class="ep-close" type="button" aria-label="Dismiss">✕</button>
-  `;
-
-  card.querySelector('.ep-title').textContent = title;
-  if (message) card.querySelector('.ep-msg').textContent = message;
-
-  const dismiss = () => {
-    card.classList.add('out');
-    setTimeout(() => card.remove(), 200);
-  };
-
-  card.querySelector('.ep-close').onclick = dismiss;
-  if (actionLabel && onAction) {
-    card.querySelector('.ep-act').onclick = () => {
-      onAction();
-      dismiss();
-    };
-  }
-
-  stack.appendChild(card);
-  requestAnimationFrame(() => card.classList.add('in'));
+  const id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  const next = [...store.popups, { id, title, message, icon, variant, actionLabel, onAction }];
+  store.popups = next.slice(-2);
+  notifyStore();
 
   if (durationMs > 0) {
-    setTimeout(() => {
-      if (card.isConnected) dismiss();
-    }, durationMs);
+    setTimeout(() => dismissPopup(id), durationMs);
   }
 }

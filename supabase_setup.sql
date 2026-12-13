@@ -10,8 +10,11 @@ create table if not exists public.players (
   email text unique not null,
   password_hash text not null,
   avatar_data text default '',
+  is_admin boolean default false,
   created_at timestamptz default now()
 );
+
+alter table public.players add column if not exists is_admin boolean default false;
 
 alter table public.players enable row level security;
 -- Intentionally NO direct client select/insert policies on players; access goes through login_player RPC.
@@ -67,7 +70,8 @@ begin
     'id', v_row.id,
     'name', v_row.name,
     'email', v_row.email,
-    'avatar', v_row.avatar_data
+    'avatar', v_row.avatar_data,
+    'isAdmin', coalesce(v_row.is_admin, false)
   );
 end;
 $$;

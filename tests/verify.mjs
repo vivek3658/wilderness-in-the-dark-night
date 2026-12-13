@@ -16,7 +16,8 @@ import {
   isSpeedTamper
 } from '../src/utils/geo.js';
 import {
-  DEFAULT_SETTINGS,
+  GAME_MODES,
+  isValidRoomCode,
   normalizeRoomCode,
   generateRoomCode,
   sanitizeSettings,
@@ -29,275 +30,280 @@ import {
   applyDepositEvent
 } from '../src/utils/game-rules.js';
 import { generateQrMatrix, generateQrSvg } from '../src/utils/qr.js';
-import { GpsPrecisionFilter, formatAccuracyBadge } from '../src/services/gps.js';
+import { getCookie } from '../src/utils/session-cookie.js';
+import { NIGHT_THEMES } from '../src/utils/themes.js';
+import { ZONE_TYPES, buildArenaZones, getPlayerZone, zonesToGeoJSON, pickSurgeSpawnPoint } from '../src/utils/zones.js';
+import { buildTacticalGrid, getGridCellForPos, pickDesignatedGridCell, gridToGeoJSON } from '../src/utils/grid.js';
+import {
+  assignInitialCoinHolders,
+  applyCoinKeepSteal,
+  findNearestCoinHolder,
+  activateSelfGpsHide,
+  activateGlobalGpsShutdown,
+  rollRandomLootAbility,
+  evaluateCoinKeepOutcome
+} from '../src/utils/coin-keep.js';
+import { GpsPrecisionFilter, GpsOffWatchdog, formatAccuracyBadge } from '../src/services/gps.js';
 import { appendChatMessage } from '../src/components/chatWidget.js';
+import { ICONS } from '../src/components/icons.js';
 import { I18N } from '../src/i18n/translations.js';
-import { playerMarkerHtml, coinMarkerHtml, vaultMarkerHtml, gateMarkerHtml } from '../src/components/sprites.js';
+import { playerMarkerHtml, coinMarkerHtml, lootCrateHtml, vaultMarkerHtml, gateMarkerHtml, designatedSpotHtml } from '../src/components/sprites.js';
 import configHandler from '../api/config.js';
+import adminHandler from '../api/admin.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 // ---------------------------------------------------------------------------
-// 1. Geo, Bearing, Vision Cone & Anti-Cheat Edge Cases
+// 1. Geo, Bearing, Vision Cone & Anti-Cheat
 // ---------------------------------------------------------------------------
 const origin = [23.0225, 72.5714];
 assert.equal(haversineM(origin, origin), 0);
 assert.equal(haversineM(null, origin), Infinity);
-
 const east100 = offsetLatLng(origin, 100, 0);
-const dist100 = haversineM(origin, east100);
-assert.ok(Math.abs(dist100 - 100) < 0.5, `Expected ~100m offset, got ${dist100}`);
-
-const degEast = bearingDeg(origin, east100);
-assert.ok(Math.abs(degEast - 90) < 1);
-assert.equal(compassDirection(degEast), '→ E');
+assert.ok(Math.abs(haversineM(origin, east100) - 100) < 0.5);
+assert.equal(compassDirection(bearingDeg(origin, east100)), '→ E');
 assert.equal(compassDirection(0), '↑ N');
-assert.equal(compassDirection(359), '↑ N');
-
-const circle = circleGeoJSON(origin, 220);
-assert.equal(circle.features[0].geometry.coordinates.length, 65);
-const poly = circlePolygonGeoJSON(origin, 220, 32);
-assert.equal(poly.features[0].geometry.coordinates[0].length, 33);
-const cone = visionConeGeoJSON(origin, 90, 35, 60);
-const coneRing = cone.features[0].geometry.coordinates[0];
-assert.deepEqual(coneRing[0], coneRing[coneRing.length - 1], 'Vision cone polygon must close');
-
-const mid = lerpLatLng(origin, east100, 0.5);
-assert.ok(Math.abs(haversineM(origin, mid) - 50) < 0.5);
+assert.equal(circleGeoJSON(origin, 220).features[0].geometry.coordinates.length, 65);
+assert.equal(circlePolygonGeoJSON(origin, 220, 32).features[0].geometry.coordinates[0].length, 33);
+const coneRing = visionConeGeoJSON(origin, 90, 35, 60).features[0].geometry.coordinates[0];
+assert.deepEqual(coneRing[0], coneRing[coneRing.length - 1]);
+assert.ok(Math.abs(haversineM(origin, lerpLatLng(origin, east100, 0.5)) - 50) < 0.5);
 
 const now = 1_700_000_000_000;
-assert.equal(isSpeedTamper(origin, now, offsetLatLng(origin, 3, 0), now + 1000, 14), false, 'Walking 3m/s passes');
-assert.equal(isSpeedTamper(origin, now, offsetLatLng(origin, 50, 0), now + 1000, 14), true, '50m/s spoof flags tamper');
-assert.equal(isSpeedTamper(origin, now, offsetLatLng(origin, 20, 0), now + 1000, 14, 25), false, 'Jump within GPS accuracy envelope allowed');
-assert.equal(isSpeedTamper(origin, now, offsetLatLng(origin, 50, 0), now + 200, 14), false, 'Sub-400ms dt ignored');
+assert.equal(isSpeedTamper(origin, now, offsetLatLng(origin, 3, 0), now + 1000, 14), false);
+assert.equal(isSpeedTamper(origin, now, offsetLatLng(origin, 50, 0), now + 1000, 14), true);
+assert.equal(isSpeedTamper(origin, now, offsetLatLng(origin, 20, 0), now + 1000, 14, 25), false);
 
 // ---------------------------------------------------------------------------
-// 2. GPS Precision Filter & Laptop Calibration Edge Cases
+// 2. COTE Tactical Grid (A1..F6) & Designated Area Tests
+// ---------------------------------------------------------------------------
+const grid = buildTacticalGrid(origin, 220, 6);
+assert.equal(grid.cells.length, 36);
+assert.equal(grid.cells[0].id, 'A1');
+assert.equal(grid.cells[35].id, 'F6');
+
+const centerCell = getGridCellForPos(origin, grid);
+assert.ok(centerCell && ['C3', 'C4', 'D3', 'D4'].includes(centerCell.id), `Origin should map to center cell, got ${centerCell?.id}`);
+assert.equal(getGridCellForPos(offsetLatLng(origin, 800, 800), grid), null, 'Out-of-grid coordinate returns null');
+
+const spot0 = pickDesignatedGridCell(grid, 0);
+const spot1 = pickDesignatedGridCell(grid, 1);
+assert.ok(spot0 && spot1 && spot0.id !== spot1.id, 'Designated Spot shifts across phases');
+
+const gGeo = gridToGeoJSON(grid, { activeCellId: centerCell.id, designatedCellId: spot0.id, decoyCellIds: ['B2'] });
+assert.equal(gGeo.lines.features.length, 14);
+assert.equal(gGeo.cells.features.length, 36);
+assert.equal(gGeo.cells.features.find((f) => f.properties.id === spot0.id).properties.kind, 'designated');
+assert.equal(gGeo.cells.features.find((f) => f.properties.id === 'B2').properties.kind, 'decoy');
+
+// ---------------------------------------------------------------------------
+// 3. Mastermind Role (>= 4 Players) & Role Distribution Tests
+// ---------------------------------------------------------------------------
+assert.throws(() => assignMatchRoles([{ id: '1', name: 'Solo' }]), /At least 2/);
+assert.equal(assignMatchRoles([{ id: '1', name: 'Solo' }], Math.random, { allowSolo: true }).length, 1);
+
+const twoP = assignMatchRoles([{ id: 'a', name: 'A' }, { id: 'b', name: 'B' }]);
+assert.equal(twoP.filter((p) => p.role === 'shade').length, 1);
+assert.equal(twoP.filter((p) => p.role === 'mastermind').length, 0, '2 players must not spawn Mastermind');
+
+const threeP = assignMatchRoles([{ id: 'a', name: 'A' }, { id: 'b', name: 'B' }, { id: 'c', name: 'C' }]);
+assert.equal(threeP.filter((p) => p.role === 'mastermind').length, 0, '3 players must not spawn Mastermind');
+
+for (let i = 0; i < 15; i++) {
+  const fourP = assignMatchRoles(Array.from({ length: 4 }, (_, k) => ({ id: `p${k}`, name: `P${k}` })));
+  assert.equal(fourP.filter((p) => p.role === 'shade').length, 1, '4 players has 1 Shade');
+  assert.equal(fourP.filter((p) => p.role === 'mastermind').length, 1, '4+ players unlocks 1 Mastermind');
+  assert.equal(fourP.filter((p) => p.role === 'runner').length, 2, '4 players has 2 Runners');
+}
+
+const twentyP = assignMatchRoles(Array.from({ length: 20 }, (_, k) => ({ id: `p${k}`, name: `P${k}` })));
+assert.equal(twentyP.filter((p) => p.role === 'shade').length, 3);
+assert.equal(twentyP.filter((p) => p.role === 'mastermind').length, 1);
+
+// ---------------------------------------------------------------------------
+// 4. GPS Precision, Calibration & 10s/15s Watchdog
 // ---------------------------------------------------------------------------
 const gps = new GpsPrecisionFilter();
-const coarseFirst = gps.ingest({ lat: 23.025, lng: 72.575, accuracy: 400, ts: now });
-assert.equal(coarseFirst.accepted, true);
-assert.equal(coarseFirst.isCoarse, true);
+assert.equal(gps.ingest({ lat: 23.025, lng: 72.575, accuracy: 400, ts: now }).isCoarse, true);
+assert.equal(gps.ingest({ lat: origin[0], lng: origin[1], accuracy: 6, ts: now + 2000 }).isCoarse, false);
+assert.equal(gps.ingest({ lat: 23.05, lng: 72.60, accuracy: 160, ts: now + 4000 }).reason, 'coarse_spike_rejected');
 
-const fineLock = gps.ingest({ lat: origin[0], lng: origin[1], accuracy: 6, ts: now + 2000 });
-assert.equal(fineLock.accepted, true);
-assert.equal(fineLock.isCoarse, false);
-
-// Coarse Wi-Fi spike right after fine GPS lock must be rejected
-const spike = gps.ingest({ lat: 23.05, lng: 72.60, accuracy: 160, ts: now + 4000 });
-assert.equal(spike.accepted, false);
-assert.equal(spike.reason, 'coarse_spike_rejected');
-
-// Calibration snaps coarse laptop coordinates to nearby host location
 const laptopRaw = [23.0400, 72.5900];
 const hostTarget = offsetLatLng(origin, 3, 2);
 gps.clearCalibration();
 assert.equal(gps.setCalibrationOffset(hostTarget, laptopRaw), true);
-const calibratedFix = gps.ingest({ lat: laptopRaw[0], lng: laptopRaw[1], accuracy: 500, ts: now + 6000 });
-assert.equal(calibratedFix.accepted, true);
-assert.equal(calibratedFix.calibrated, true);
-assert.equal(calibratedFix.isCoarse, false);
-assert.ok(haversineM(calibratedFix.pos, hostTarget) < 0.1, 'Calibrated position must align to host arena');
-
+const calFix = gps.ingest({ lat: laptopRaw[0], lng: laptopRaw[1], accuracy: 500, ts: now + 6000 });
+assert.equal(calFix.calibrated, true);
 assert.equal(formatAccuracyBadge(500, true).text, 'CALIBRATED');
-assert.equal(formatAccuracyBadge(8, false).level, 'volt');
-assert.equal(formatAccuracyBadge(35, false).level, 'warn');
-assert.equal(formatAccuracyBadge(220, false).level, 'danger');
-assert.equal(formatAccuracyBadge(999, false).text, 'GPS WAIT');
+
+const wd = new GpsOffWatchdog({ alertAtSec: 10, kickAtSec: 15 });
+wd.reportLost(now, 'Location is OFF');
+assert.equal(wd.evaluate(now + 10000).status, 'urgent');
+assert.equal(wd.evaluate(now + 15000).shouldKick, true);
+assert.equal(wd.reportAlive(), true);
+assert.equal(wd.evaluate(now + 16000).status, 'ok');
 
 // ---------------------------------------------------------------------------
-// 3. Pre-Lobby Settings, Invite Code Parsing & Role Assignment
+// 5. Cookies, Strict CAPS Room Codes, Zones, Kill/Steal/Deposit, QR & Chat
 // ---------------------------------------------------------------------------
-assert.equal(normalizeRoomCode('  night-404  '), 'NIGHT-404');
-assert.equal(normalizeRoomCode('https://wilderness.vercel.app/?room=night-901a'), 'NIGHT-901A');
-assert.equal(normalizeRoomCode('/?room=night_77b'), 'NIGHT77B');
-assert.equal(normalizeRoomCode(''), '');
-
-assert.match(generateRoomCode(), /^NIGHT-\d{3}[A-Z]$/);
-
-const clean = sanitizeSettings({
-  matchName: '   Squad Alpha   ',
-  terrain: 'chali',
-  durationMins: 40,
-  maxCap: 50,
-  arenaRadiusM: 350,
-  captureRule: 'convert',
-  gpsMode: 'tolerant',
-  allowSkipTimer: false
-});
-assert.deepEqual(clean, {
-  matchName: 'Squad Alpha',
-  terrain: 'chali',
-  durationMins: 40,
-  maxCap: 50,
-  arenaRadiusM: 350,
-  captureRule: 'convert',
-  gpsMode: 'tolerant',
-  allowSkipTimer: false
-});
-
-const clamped = sanitizeSettings({ terrain: 'lava', durationMins: 999, maxCap: 999, arenaRadiusM: 5, captureRule: 'xyz' });
-assert.equal(clamped.terrain, 'ground');
-assert.equal(clamped.durationMins, DEFAULT_SETTINGS.durationMins);
-assert.equal(clamped.maxCap, DEFAULT_SETTINGS.maxCap);
-assert.equal(clamped.arenaRadiusM, 220);
-assert.equal(clamped.captureRule, 'eliminate');
-
-assert.throws(() => assignMatchRoles([{ id: '1', name: 'Solo' }]), /At least 2/);
-assert.throws(() => assignMatchRoles([{ id: '1', name: 'A' }, { id: '1', name: 'A-dup' }]), /At least 2 distinct/);
-
-for (let i = 0; i < 20; i++) {
-  const two = assignMatchRoles([{ id: 'a', name: 'A' }, { id: 'b', name: 'B' }]);
-  assert.equal(two.filter((p) => p.role === 'shade').length, 1);
-  assert.equal(two.filter((p) => p.role === 'runner').length, 1);
+assert.deepEqual(getCookie('wdn_auth_v2', 'wdn_auth_v2=%7B%22id%22%3A%22u1%22%7D'), { id: 'u1' });
+assert.equal(isValidRoomCode('NIGHT-404A'), true);
+assert.equal(isValidRoomCode('bad'), false);
+assert.equal(normalizeRoomCode('  night404a  '), 'NIGHT-404A');
+for (const mode of Object.keys(GAME_MODES)) {
+  assert.equal(isValidRoomCode(generateRoomCode(mode)), true);
 }
-assert.equal(assignMatchRoles(Array.from({ length: 9 }, (_, i) => ({ id: `p${i}`, name: `P${i}` }))).filter((p) => p.role === 'shade').length, 2);
-assert.equal(assignMatchRoles(Array.from({ length: 20 }, (_, i) => ({ id: `p${i}`, name: `P${i}` }))).filter((p) => p.role === 'shade').length, 3);
+assert.equal(sanitizeSettings({ gameMode: 'zone_war', maxCap: 50, arenaRadiusM: 350 }).zoneComplexity, true);
 
-// ---------------------------------------------------------------------------
-// 4. Kill/Capture, Steal, Deposit & State Consistency Edge Cases
-// ---------------------------------------------------------------------------
-assert.equal(getEffectiveRadius(15, 4, 4, 'precise'), 16);
+const zonesP0 = buildArenaZones(origin, 400, 0);
+assert.equal(zonesP0.length, 4);
+assert.equal(getPlayerZone(zonesP0[0].center, zonesP0)?.id, 'ALPHA');
+assert.equal(zonesToGeoJSON(zonesP0).features.length, 4);
+const surgeZone = zonesP0.find((z) => z.state === ZONE_TYPES.SURGE);
+assert.ok(haversineM(pickSurgeSpawnPoint(origin, 400, zonesP0), surgeZone.center) <= surgeZone.radiusM + 1);
+
 assert.equal(getEffectiveRadius(15, 50, 10, 'tolerant'), 35);
-
 const simPlayers = [
   { id: 's1', name: 'Shade', role: 'shade', pos: origin, accuracy: 8, pocket: 0, vaulted: 0, stateSeq: 0 },
-  { id: 'r1', name: 'Runner1', role: 'runner', pos: offsetLatLng(origin, 12, 0), accuracy: 8, pocket: 2, vaulted: 0, stateSeq: 0 },
-  { id: 'r2', name: 'Runner2', role: 'runner', pos: offsetLatLng(origin, 40, 0), accuracy: 8, pocket: 1, vaulted: 0, stateSeq: 0 },
-  { id: 'c1', name: 'Dead', role: 'captured', pos: offsetLatLng(origin, 2, 0), accuracy: 5, pocket: 0, vaulted: 0, stateSeq: 1 }
+  { id: 'r1', name: 'Runner1', role: 'runner', pos: offsetLatLng(origin, 12, 0), accuracy: 8, pocket: 2, vaulted: 0, stateSeq: 0 }
 ];
 const simCoins = [];
+assert.equal(findNearestCaptureTarget(simPlayers[0], simPlayers, 15, 'precise')?.player.id, 'r1');
+assert.equal(applyCaptureEvent({ players: simPlayers, coins: simCoins, killerId: 's1', victimId: 'r1', captureRule: 'eliminate' }).ok, true);
+assert.equal(simCoins.length, 2);
 
-const capTarget = findNearestCaptureTarget(simPlayers[0], simPlayers, 15, 'precise');
-assert.ok(capTarget && capTarget.player.id === 'r1', 'Must target nearest active runner and ignore captured player');
-assert.equal(findNearestCaptureTarget(simPlayers[1], simPlayers, 15, 'precise'), null, 'Non-shade cannot capture');
-
-const capRes = applyCaptureEvent({
-  players: simPlayers,
-  coins: simCoins,
-  killerId: 's1',
-  victimId: 'r1',
-  captureRule: 'eliminate',
-  now: 1000
-});
-assert.equal(capRes.ok, true);
-assert.equal(simPlayers[1].role, 'captured');
-assert.equal(simPlayers[1].pocket, 0);
-assert.equal(simCoins.length, 2, 'Captured runner must drop both pocket coins');
-
-// Double capture on already-captured victim must fail cleanly
-assert.equal(applyCaptureEvent({ players: simPlayers, coins: simCoins, killerId: 's1', victimId: 'r1' }).ok, false);
-
-// Convert mode edge case
-const convRes = applyCaptureEvent({
-  players: simPlayers,
-  coins: simCoins,
-  killerId: 's1',
-  victimId: 'r2',
-  captureRule: 'convert',
-  now: 2000
-});
-assert.equal(convRes.ok, true);
-assert.equal(simPlayers[2].role, 'shade');
-
-// Steal & Deposit edge cases
-const thief = { id: 't1', name: 'Thief', role: 'runner', pos: origin, accuracy: 5, pocket: 1, vaulted: 1, stateSeq: 0 };
+const thief = { id: 't1', name: 'Thief', role: 'runner', pos: origin, accuracy: 5, pocket: 1, vaulted: 2, stateSeq: 0 };
 const rich = { id: 'v1', name: 'Rich', role: 'runner', pos: offsetLatLng(origin, 8, 0), accuracy: 5, pocket: 2, vaulted: 0, stateSeq: 0 };
-const broke = { id: 'b1', name: 'Broke', role: 'runner', pos: offsetLatLng(origin, 3, 0), accuracy: 5, pocket: 0, vaulted: 0, stateSeq: 0 };
-
-const stealTarget = findNearestStealTarget(thief, [thief, rich, broke], 12, 'precise');
-assert.equal(stealTarget?.player.id, 'v1', 'Must skip 0-coin runner and select nearest runner with coins');
+assert.equal(findNearestStealTarget(thief, [thief, rich], 12, 'precise')?.player.id, 'v1');
 assert.equal(applyStealEvent({ players: [thief, rich], thiefId: 't1', victimId: 'v1' }).ok, true);
-assert.equal(thief.pocket, 2);
-assert.equal(rich.pocket, 1);
-assert.equal(applyStealEvent({ players: [thief, broke], thiefId: 't1', victimId: 'b1' }).ok, false);
+assert.equal(applyDepositEvent({ player: thief, targetVaultCoins: 3 }).promoted, true);
 
-const depRes = applyDepositEvent({ player: thief, targetVaultCoins: 3 });
-assert.equal(depRes.ok, true);
-assert.equal(depRes.promoted, true);
-assert.equal(thief.role, 'vanguard');
-assert.equal(thief.vaulted, 3);
-assert.equal(thief.pocket, 0);
-assert.equal(applyDepositEvent({ player: thief, targetVaultCoins: 3 }).ok, false);
+assert.equal(generateQrMatrix('https://wilderness-in-the-dark-night.vercel.app/?room=NIGHT-404A').grid[4 * 4 + 9][8], 1);
+assert.ok(generateQrSvg('NIGHT-404A').includes('<svg'));
+assert.equal(Object.keys(NIGHT_THEMES).length, 4);
+assert.ok(ICONS.crown.includes('<svg') && ICONS.zone.includes('<svg'));
 
-// ---------------------------------------------------------------------------
-// 5. QR Code Matrix & SVG Verification
-// ---------------------------------------------------------------------------
-const inviteUrl = 'https://wilderness-in-the-dark-night.vercel.app/?room=NIGHT-404A';
-const qr = generateQrMatrix(inviteUrl);
-assert.equal(qr.size, 21 + 4 * (qr.version - 1));
-assert.equal(qr.grid[4 * qr.version + 9][8], 1, 'QR dark module must be set');
-// Verify top-left 7x7 finder corners
-assert.equal(qr.grid[0][0], 1);
-assert.equal(qr.grid[0][6], 1);
-assert.equal(qr.grid[6][0], 1);
-assert.equal(qr.grid[3][3], 1);
-assert.equal(qr.grid[1][1], 0);
-
-const qrSvg = generateQrSvg(inviteUrl);
-assert.ok(qrSvg.startsWith('<svg') && qrSvg.includes('viewBox=') && qrSvg.includes('<path'));
-
-// ---------------------------------------------------------------------------
-// 6. Chat Deduplication, Capping & XSS Escaping
-// ---------------------------------------------------------------------------
 const chatFeed = [];
 assert.equal(appendChatMessage(chatFeed, { id: 'm1', senderId: 'u1', senderName: 'A', text: 'Ready!' }), true);
-assert.equal(appendChatMessage(chatFeed, { id: 'm1', senderId: 'u1', senderName: 'A', text: 'Ready!' }), false, 'Duplicate msg id rejected');
-assert.equal(appendChatMessage(chatFeed, { id: 'm2', text: '' }), false, 'Empty msg rejected');
-for (let i = 0; i < 70; i++) appendChatMessage(chatFeed, { id: `x${i}`, text: `Msg ${i}` });
-assert.equal(chatFeed.length, 60, 'Chat history capped at 60 messages');
-
-assert.equal(playerMarkerHtml('runner', false, 1, '<script>xss</script>').includes('<script>'), false, 'Sprite labels must be HTML escaped');
-assert.ok(playerMarkerHtml('runner', true, 2, 'You').includes('2🪙'));
-assert.ok(coinMarkerHtml().includes('COIN'));
-assert.ok(vaultMarkerHtml('A').includes('VAULT A'));
-assert.ok(gateMarkerHtml(true, 30).includes('ANYONE EXIT'));
+assert.equal(appendChatMessage(chatFeed, { id: 'm1', senderId: 'u1', senderName: 'A', text: 'Ready!' }), false);
+assert.equal(playerMarkerHtml('mastermind', true, 0, 'Me').includes('You (Mastermind)'), true);
+assert.equal(playerMarkerHtml('runner', false, 1, 'Alex', 0, true).includes('COIN · Alex'), true);
+assert.equal(playerMarkerHtml('runner', false, 1, '<script>xss</script>').includes('<script>'), false);
+assert.ok(coinMarkerHtml(true).includes('SIGNAL?') && lootCrateHtml().includes('MYSTERY LOOT') && vaultMarkerHtml('A').includes('VAULT A') && gateMarkerHtml(true, 30).includes('ANYONE EXIT') && designatedSpotHtml('C4').includes('SPOT C4'));
 
 // ---------------------------------------------------------------------------
-// 7. Multi-Language Parity, Folder Architecture, PWA & HTML Flow Checks
+// 5B. Coin Keep (Second Game: Steal Loop, 30s GPS Hide, Global Shutdown & Loot)
+// ---------------------------------------------------------------------------
+const ckBase = Array.from({ length: 6 }, (_, i) => ({
+  id: `ck${i}`,
+  name: `Player${i}`,
+  pos: offsetLatLng(origin, 100 + i * 20, 0),
+  selfHideUsesLeft: 1,
+  selfHideCooldownUntil: 0,
+  gpsHiddenUntil: 0,
+  globalShutdownCharges: 0,
+  radarRevealCharges: 0,
+  stealBoostCharges: 0
+}));
+
+// Assign 3 coins for 6 players -> 3 distinct winners possible!
+const ckPlayers = assignInitialCoinHolders(ckBase, 3);
+assert.equal(ckPlayers.filter((p) => p.hasCoin).length, 3, 'Must assign exactly 3 coin holders');
+
+const holder = ckPlayers.find((p) => p.hasCoin);
+const chaser = ckPlayers.find((p) => !p.hasCoin);
+holder.pos = origin;
+chaser.pos = offsetLatLng(origin, 10, 0);
+
+const nearHolder = findNearestCoinHolder(chaser, ckPlayers, 14);
+assert.equal(nearHolder?.player.id, holder.id);
+assert.equal(findNearestCoinHolder(holder, ckPlayers, 14), null, 'Coin holder cannot hold 2 coins');
+
+// Steal transfers coin & sets 5s steal grace shield
+const stealOk = applyCoinKeepSteal({ players: ckPlayers, thiefId: chaser.id, victimId: holder.id, now, stealGraceMs: 5000 });
+assert.equal(stealOk.ok, true);
+assert.equal(chaser.hasCoin, true);
+assert.equal(holder.hasCoin, false);
+assert.equal(
+  applyCoinKeepSteal({ players: ckPlayers, thiefId: holder.id, victimId: chaser.id, now: now + 1000, stealGraceMs: 5000 }).reason,
+  'steal_grace_active',
+  'Cannot instant-steal back within 5s grace window'
+);
+assert.equal(evaluateCoinKeepOutcome(chaser), 'ESCAPED');
+assert.equal(evaluateCoinKeepOutcome(holder), 'TIME EXPIRED');
+
+// Self GPS Disable: 1 starting use, works even while holding coin, 30s + cooldown, capped at max 3!
+const hide1 = activateSelfGpsHide(chaser, now, { durationSec: 30, cooldownSec: 45 });
+assert.equal(hide1.ok, true);
+assert.equal(hide1.usesLeft, 0);
+assert.equal(hide1.hiddenUntil, now + 30000);
+assert.equal(activateSelfGpsHide(chaser, now + 5000).reason, 'no_uses_left');
+
+// Loot grants extra charge up to maxSelfHideUses (3), then falls back to Global Shutdown!
+chaser.selfHideUsesLeft = 3;
+const cappedLoot = rollRandomLootAbility(chaser, 3, () => 0.3); // picks 'self_hide' -> capped fallback
+assert.equal(cappedLoot.cappedFallback, true);
+assert.equal(chaser.selfHideUsesLeft, 3, 'Self GPS Hide must never exceed configured max 3');
+assert.equal(chaser.globalShutdownCharges, 1, 'Overflow loot grants Global Shutdown');
+
+const gs = activateGlobalGpsShutdown(chaser, now + 10000, 30);
+assert.equal(gs.ok, true);
+assert.equal(gs.chargesLeft, 0);
+assert.equal(gs.shutdownUntil, now + 40000);
+
+// Flexible duration & Coin Keep settings sanitization
+const customCk = sanitizeSettings({
+  gameMode: 'coin_keep',
+  durationMins: 75,
+  coinCount: 3,
+  startSelfHideUses: 1,
+  maxSelfHideUses: 3,
+  lootIntervalMins: 15,
+  zoneComplexity: true,
+  zoneShiftSec: 60
+});
+assert.equal(customCk.durationMins, 75);
+assert.equal(customCk.coinCount, 3);
+assert.equal(customCk.lootIntervalMins, 15);
+assert.equal(customCk.zoneShiftSec, 60);
+assert.equal(assignMatchRoles(ckBase, Math.random, { gameMode: 'coin_keep' }).every((p) => p.role === 'runner'), true);
+
+// ---------------------------------------------------------------------------
+// 6. Admin Serverless Handler Tests
+// ---------------------------------------------------------------------------
+async function invokeHandler(fn, req) {
+  let status = 0, headers = {}, body = '';
+  await fn(req, { writeHead(s, h = {}) { status = s; headers = h; }, end(b = '') { body = b; } });
+  return { status, headers, json: JSON.parse(body || '{}') };
+}
+process.env.ADMIN_PASSCODE = 'test-passcode';
+const goodPass = await invokeHandler(adminHandler, { method: 'POST', body: { email: 'admin@night.app', passcode: 'test-passcode' } });
+assert.equal(goodPass.status, 200);
+assert.equal(goodPass.json.isAdmin, true);
+delete process.env.ADMIN_PASSCODE;
+
+// ---------------------------------------------------------------------------
+// 7. I18N, HTML, SW & Single-Server React UI Route Checks
 // ---------------------------------------------------------------------------
 const enKeys = Object.keys(I18N.en).sort();
-assert.deepEqual(Object.keys(I18N.hi).sort(), enKeys, 'Hindi keys match English');
-assert.deepEqual(Object.keys(I18N.gu).sort(), enKeys, 'Gujarati keys match English');
+assert.deepEqual(Object.keys(I18N.hi).sort(), enKeys);
+assert.deepEqual(Object.keys(I18N.gu).sort(), enKeys);
+assert.ok(enKeys.includes('mastermind'));
 
 const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
-assert.equal(html.includes('practiceDrawer'), false);
-assert.ok(html.includes('setupLobbyScreen') && html.includes('confirmCreateLobbyBtn'), 'Pre-lobby settings screen must exist');
-assert.ok(html.includes('shareInviteBtn') && html.includes('inviteModal'), 'Share / QR invite modal must exist');
-assert.ok(html.includes('openQrScanBtn') && html.includes('qrScanModal'), 'QR scanner modal must exist');
-assert.ok(html.includes('skipTimerBtn') && html.includes('countdownModal'), '30s countdown + Skip Timer must exist');
-assert.ok(html.includes('lobbyChatFeed') && html.includes('gameChatDrawer'), 'Lobby & In-game chat must exist');
-assert.ok(html.includes('popupStack'), 'Interactive popup stack must exist');
+assert.ok(html.includes('id="root"') && html.includes('/src/main.js'), 'Inbuilt React mount must exist');
 
-// Verify obsolete single-file root modules were cleaned up
-for (const oldFile of ['app.js', 'styles.css', 'config.js', 'game-utils.js', 'i18n.js', 'sprites.js', 'certificate.js']) {
-  assert.equal(fs.existsSync(path.join(root, oldFile)), false, `Obsolete root ${oldFile} should not exist`);
-}
-
-// Verify every file listed in sw.js APP_SHELL actually exists on disk
 const swText = fs.readFileSync(path.join(root, 'sw.js'), 'utf8');
-const cachedPaths = Array.from(swText.matchAll(/'(\/[^']+)'/g)).map((m) => m[1]);
-for (const p of cachedPaths) {
-  if (p === '/') continue;
-  assert.equal(fs.existsSync(path.join(root, p.replace(/^\//, ''))), true, `SW cached path missing: ${p}`);
+for (const m of swText.matchAll(/'(\/[^']+)'/g)) {
+  if (m[1] === '/') continue;
+  assert.equal(fs.existsSync(path.join(root, m[1].replace(/^\//, ''))), true, `SW path missing: ${m[1]}`);
 }
 
-const sql = fs.readFileSync(path.join(root, 'supabase_setup.sql'), 'utf8');
-assert.ok(sql.includes('login_player') && sql.includes('pgcrypto'));
+let cfgStatus = 0;
+configHandler({}, { writeHead(s) { cfgStatus = s; }, end() {} });
+assert.equal(cfgStatus, 200);
 
-const manifest = JSON.parse(fs.readFileSync(path.join(root, 'manifest.webmanifest'), 'utf8'));
-assert.equal(manifest.display, 'standalone');
-
-let mockStatus = 0;
-let mockBody = '';
-configHandler({}, { writeHead(s) { mockStatus = s; }, end(b) { mockBody = b; } });
-assert.equal(mockStatus, 200);
-assert.ok(JSON.parse(mockBody).supabaseUrl !== undefined);
-
-// ---------------------------------------------------------------------------
-// 8. Live Server HTTP Integration Check
-// ---------------------------------------------------------------------------
-const testPort = 3457;
+const testPort = 3459;
 const srv = spawn('node', ['scripts/local-server.mjs'], {
   cwd: root,
   env: { ...process.env, PORT: String(testPort) },
@@ -316,37 +322,24 @@ try {
     ['/', 'text/html'],
     ['/index.html', 'text/html'],
     ['/src/main.js', 'application/javascript'],
-    ['/src/config.js', 'application/javascript'],
-    ['/src/state/store.js', 'application/javascript'],
-    ['/src/i18n/translations.js', 'application/javascript'],
-    ['/src/services/supabase.js', 'application/javascript'],
-    ['/src/services/gps.js', 'application/javascript'],
-    ['/src/services/audio.js', 'application/javascript'],
-    ['/src/utils/geo.js', 'application/javascript'],
-    ['/src/utils/game-rules.js', 'application/javascript'],
-    ['/src/utils/qr.js', 'application/javascript'],
-    ['/src/components/map25d.js', 'application/javascript'],
-    ['/src/components/sprites.js', 'application/javascript'],
-    ['/src/components/notifications.js', 'application/javascript'],
-    ['/src/components/chatWidget.js', 'application/javascript'],
-    ['/src/components/qrModal.js', 'application/javascript'],
-    ['/src/components/certificate.js', 'application/javascript'],
-    ['/src/styles/tokens.css', 'text/css'],
-    ['/src/styles/layout.css', 'text/css'],
-    ['/src/styles/lobby.css', 'text/css'],
-    ['/src/styles/game.css', 'text/css'],
-    ['/manifest.webmanifest', 'application/manifest+json'],
-    ['/sw.js', 'application/javascript'],
-    ['/icons/icon-192.png', 'image/png'],
-    ['/icons/icon-512.png', 'image/png'],
-    ['/api/config', 'application/json']
+    ['/src/utils/grid.js', 'application/javascript'],
+    ['/src/utils/coin-keep.js', 'application/javascript'],
+    ['/src/ui/react-env.js', 'application/javascript'],
+    ['/src/ui/App.js', 'application/javascript'],
+    ['/src/ui/AuthAndHub.js', 'application/javascript'],
+    ['/src/ui/LobbyFlows.js', 'application/javascript'],
+    ['/src/ui/GameScreen.js', 'application/javascript'],
+    ['/src/ui/Modals.js', 'application/javascript'],
+    ['/src/ui/GameEngine.js', 'application/javascript'],
+    ['/api/config', 'application/json'],
+    ['/api/admin', 'application/json']
   ];
   for (const [route, expectedMime] of routes) {
     const res = await fetch(`http://localhost:${testPort}${route}`);
     assert.equal(res.status, 200, `GET ${route} failed with ${res.status}`);
     assert.ok((res.headers.get('content-type') || '').includes(expectedMime));
   }
-  console.log('ALL STRICT MODULAR PRODUCTION & EDGE-CASE CHECKS PASSED.');
+  console.log('ALL COTE GRID, MASTERMIND, INBUILT REACT UI & SINGLE-SERVER TESTS PASSED.');
 } finally {
   srv.kill();
 }

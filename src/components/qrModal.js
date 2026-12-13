@@ -1,7 +1,7 @@
-// Invite Share + QR Code Generator & Camera QR Scanner Modal
+// Invite Share + QR Code Generator + Camera-Optional QR Join Helpers
 
 import { generateQrSvg } from '../utils/qr.js';
-import { normalizeRoomCode } from '../utils/game-rules.js';
+import { normalizeRoomCode, isValidRoomCode } from '../utils/game-rules.js';
 import { showInteractivePopup } from './notifications.js';
 
 let scanStream = null;
@@ -77,6 +77,33 @@ export function stopQrScanner() {
   if (modal) modal.classList.remove('show');
 }
 
+export async function decodeQrFromImageFile(file, onDetectedRoomCode, onError) {
+  if (!file) return;
+  if (!('BarcodeDetector' in window)) {
+    onError?.('QR image decode not supported in this browser. Paste the invite link or room code instead.');
+    return;
+  }
+  try {
+    const bmp = await createImageBitmap(file);
+    const detector = new window.BarcodeDetector({ formats: ['qr_code'] });
+    const codes = await detector.detect(bmp);
+    bmp.close?.();
+    if (!codes.length) {
+      onError?.('No QR code found in that image. Try entering the room code directly.');
+      return;
+    }
+    const room = normalizeRoomCode(codes[0].rawValue);
+    if (!isValidRoomCode(room)) {
+      onError?.(`Unrecognized room code in QR (${room || 'empty'}).`);
+      return;
+    }
+    showInteractivePopup({ title: 'QR Image Read!', message: `Joining ${room}`, icon: '📷', variant: 'volt', sound: 'coin' });
+    onDetectedRoomCode(room);
+  } catch {
+    onError?.('Could not read QR image. Enter room code manually.');
+  }
+}
+
 export async function startQrScanner(onDetectedRoomCode) {
   const modal = document.getElementById('qrScanModal');
   const video = document.getElementById('qrVideo');
@@ -84,7 +111,7 @@ export async function startQrScanner(onDetectedRoomCode) {
   modal.classList.add('show');
 
   if (!navigator.mediaDevices?.getUserMedia) {
-    statusEl.textContent = 'Camera access unavailable here. Paste the invite link or code instead.';
+    statusEl.textContent = 'No camera detected. Use "Upload QR Screenshot" or paste the invite code.';
     return;
   }
 
@@ -107,7 +134,7 @@ export async function startQrScanner(onDetectedRoomCode) {
             const codes = await detector.detect(video);
             if (codes.length > 0) {
               const room = normalizeRoomCode(codes[0].rawValue);
-              if (room.length >= 4) {
+              if (isValidRoomCode(room)) {
                 stopQrScanner();
                 showInteractivePopup({ title: 'QR Code Scanned!', message: `Joining ${room}`, icon: '📷', variant: 'volt', sound: 'coin' });
                 onDetectedRoomCode(room);
@@ -115,14 +142,14 @@ export async function startQrScanner(onDetectedRoomCode) {
               }
             }
           }
-        } catch { /* ignore frame error */ }
+        } catch { /* ignore */ }
         scanRaf = requestAnimationFrame(loop);
       };
       scanRaf = requestAnimationFrame(loop);
     } else {
-      statusEl.textContent = 'In-browser QR detection unsupported on this browser — use your phone Camera app to scan the QR directly, or paste the invite link.';
+      statusEl.textContent = 'Live camera QR scan unavailable on this browser — paste the invite link or enter the room code.';
     }
   } catch {
-    statusEl.textContent = 'Camera permission denied. Paste invite link or enter room code manually.';
+    statusEl.textContent = 'Camera unavailable or blocked. Paste the invite link or upload a QR screenshot instead.';
   }
 }
